@@ -589,7 +589,7 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; dialogError = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; showForgotDialog = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; dialogError = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading, modifier = Modifier.fillMaxWidth().testTag("reset_google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; OutlinedTextField(
-                        OutlinedTextField(value = resetInput,
+                        ; OutlinedTextField(value = resetInput,
                         onValueChange = {
                             resetInput = it
                             dialogError = null
