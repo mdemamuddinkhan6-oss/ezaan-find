@@ -608,7 +608,7 @@ fun AuthScreen(
                         )
                     }
                 }
-                        } } },
+                        },
             confirmButton = {
                 Button(
                     enabled = resetInput.isNotBlank() && !sending,
