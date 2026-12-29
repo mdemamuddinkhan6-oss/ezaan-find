@@ -1,0 +1,6 @@
+{
+  "name": "EZAAN Find",
+  "description": "Consent-based family location sharing with live location, battery status, pause controls, and ring alerts in Hindi and English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

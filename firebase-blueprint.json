@@ -1,0 +1,61 @@
+{
+  "entities": {
+    "UserIdMapping": {
+      "title": "User ID Lookup",
+      "description": "Public single-document lookup mapping a unique lowercase userId handle to email and uid for login. Never stores passwords.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Account email address used to complete Firebase Auth sign-in."
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID owning this handle."
+        }
+      },
+      "required": ["email", "uid"]
+    },
+    "UserRecord": {
+      "title": "User Telemetry & Safety Record",
+      "description": "User profile, consent, sharing state, foreground GPS/battery telemetry, and ring alert state.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "userId": { "type": "string" },
+        "mobile": { "type": "string" },
+        "email": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "battery": { "type": "integer" },
+        "charging": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "deviceModel": { "type": "string" },
+        "sharing": { "type": "boolean" },
+        "consent": { "type": "boolean" },
+        "ringStatus": { "type": "string", "enum": ["ringing", "stopped"] },
+        "ringCommand": { "type": "string", "enum": ["none", "ring", "stop"] }
+      },
+      "required": [
+        "name", "userId", "mobile", "email",
+        "lat", "lng", "accuracy", "updatedAt",
+        "battery", "charging", "online", "lastSeen",
+        "deviceModel", "sharing", "consent",
+        "ringStatus", "ringCommand"
+      ]
+    }
+  },
+  "firestore": {
+    "/userIds/{userId}": {
+      "schema": { "$ref": "#/entities/UserIdMapping" },
+      "description": "Single-document lookup mapping unique userId to {email, uid} for User ID login."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserRecord" },
+      "description": "User document readable/writable by owner; verified admin mdemamuddinkhan6@gmail.com can read all users and update ringCommand."
+    }
+  }
+}

@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Verified admin check (blocks unverified email spoofing)
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'mdemamuddinkhan6@gmail.com';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUid(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHandle(handle) {
+      return handle is string && handle.size() >= 3 && handle.size() <= 30 && handle.matches('^[a-z0-9_.\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserIdLookup(data, handle) {
+      return isValidHandle(handle) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128;
+    }
+
+    function isValidUserDoc(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidHandle(data.userId) &&
+        data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
+        (data.lat is number) && data.lat >= -90.0 && data.lat <= 90.0 &&
+        (data.lng is number) && data.lng >= -180.0 && data.lng <= 180.0 &&
+        (data.accuracy is number) && data.accuracy >= 0.0 && data.accuracy <= 50000.0 &&
+        data.battery is int && data.battery >= 0 && data.battery <= 100 &&
+        data.charging is bool &&
+        data.online is bool &&
+        data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
+        data.sharing is bool &&
+        data.consent is bool &&
+        data.ringStatus in ['ringing', 'stopped'] &&
+        data.ringCommand in ['none', 'ring', 'stop'] &&
+        // Privacy invariant: when consent or sharing is false, live coordinates must be cleared (0, 0)
+        ((!data.consent || !data.sharing)
+          ? (data.lat == 0.0 && data.lng == 0.0)
+          : true) &&
+        isValidTimestamp(data.updatedAt) &&
+        isValidTimestamp(data.lastSeen);
+    }
+
+    // --- /userIds/{userId}: Login lookup mapping userId -> {email, uid} ONLY (NO password) ---
+    match /userIds/{userId} {
+      // Single-doc lookup allowed for User ID -> email sign-in; list blocked to prevent scraping
+      allow get: if isValidHandle(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidHandle(userId) &&
+        !exists(/databases/$(database)/documents/userIds/$(userId)) &&
+        incoming().keys().hasAll(['email', 'uid']) &&
+        incoming().keys().hasOnly(['email', 'uid']) &&
+        incoming().uid == request.auth.uid &&
+        isValidUserIdLookup(incoming(), userId);
+
+      // Immutable mapping prevents hijacking another user's handle
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    // --- /users/{uid}: Own doc only; verified admin reads all + updates ringCommand ---
+    match /users/{uid} {
+      allow get: if isValidUid(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidUid(uid) &&
+        isOwner(uid) &&
+        incoming().keys().hasAll([
+          'name', 'userId', 'mobile', 'email',
+          'lat', 'lng', 'accuracy', 'updatedAt',
+          'battery', 'charging', 'online', 'lastSeen',
+          'deviceModel', 'sharing', 'consent',
+          'ringStatus', 'ringCommand'
+        ]) &&
+        incoming().keys().hasOnly([
+          'name', 'userId', 'mobile', 'email',
+          'lat', 'lng', 'accuracy', 'updatedAt',
+          'battery', 'charging', 'online', 'lastSeen',
+          'deviceModel', 'sharing', 'consent',
+          'ringStatus', 'ringCommand'
+        ]) &&
+        incoming().ringCommand == 'none' &&
+        incoming().ringStatus == 'stopped' &&
+        isValidUserDoc(incoming());
+
+      allow update: if isValidUid(uid) && isValidUserDoc(incoming()) && (
+        // Owner updates own profile, consent, sharing, telemetry, ringStatus, and acknowledges ring
+        (isOwner(uid) &&
+          incoming().email == existing().email &&
+          incoming().userId == existing().userId && (
+            // Standard owner update (cannot trigger remote ringCommand == 'ring' on self)
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'mobile', 'lat', 'lng', 'accuracy', 'updatedAt',
+              'battery', 'charging', 'online', 'lastSeen',
+              'deviceModel', 'sharing', 'consent', 'ringStatus'
+            ]) ||
+            // Owner stops an active ring command
+            (existing().ringCommand == 'ring' &&
+              incoming().ringCommand == 'stop' &&
+              incoming().ringStatus == 'stopped' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'ringCommand', 'ringStatus', 'updatedAt'
+              ]))
+          )) ||
+        // Verified Admin updates ONLY ringCommand (+ updatedAt)
+        (isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ringCommand', 'updatedAt']))
+      );
+
+      allow delete: if isValidUid(uid) && isOwner(uid);
+    }
+  }
+}
