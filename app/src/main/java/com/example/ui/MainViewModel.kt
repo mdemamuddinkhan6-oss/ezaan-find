@@ -240,7 +240,7 @@ class MainViewModel(
         }
     }
 
-    fun sendAdminRingUser(targetUid: String, command: RingCommand) {
+    fun setUserBlocked(user: UserRecord, blocked: Boolean) { if (!isVerifiedAdmin.value) return; viewModelScope.launch { try { repository.setUserBlocked(user.uid, blocked); _toastEvents.tryEmit(if (blocked) "User block ho gaya" else "User unblock ho gaya") } catch (e: Exception) { _toastEvents.tryEmit("Block/Unblock nahi ho saka: " + (e.message ?: "error")) } } } fun deleteUserData(user: UserRecord) { if (!isVerifiedAdmin.value) return; viewModelScope.launch { try { repository.deleteUserData(user.uid, user.userId); _toastEvents.tryEmit("User ka app data record delete ho gaya") } catch (e: Exception) { _toastEvents.tryEmit("Data delete nahi ho saka: " + (e.message ?: "error")) } } } fun refreshAdminData() { if (!isVerifiedAdmin.value) return; viewModelScope.launch { try { repository.refreshAdminUsers(); _toastEvents.tryEmit("Admin data refresh ho gaya") } catch (e: Exception) { _toastEvents.tryEmit("Refresh nahi ho saka: " + (e.message ?: "error")) } } } fun sendAdminRingUser(targetUid: String, command: RingCommand) {
         if (!isVerifiedAdmin.value) return
         viewModelScope.launch {
             val updates = mapOf<String, Any>(
