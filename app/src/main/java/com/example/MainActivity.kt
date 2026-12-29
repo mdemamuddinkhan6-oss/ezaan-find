@@ -371,7 +371,7 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         }
     }
 
-    if (showConsentScreen) {
+    if (record?.blocked == true && !isVerifiedAdmin) { LaunchedEffect(record?.uid) { EzaanTrackingService.pauseAndStop(context); DevicePrefs.setSharingEnabled(context, false) }; Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(text = "Aapka account admin ne block kar diya hai. Location sharing band hai. Admin se sampark karein.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("blocked_user_message")) }; return }; if (showConsentScreen) {
         ConsentScreen(
             onAgree = {
                 showConsentScreen = false
@@ -607,7 +607,7 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                             onLockUser = { uid -> viewModel.sendAdminLockUser(uid) },
                             onRingDevice = { uid, devId, cmd -> viewModel.sendAdminRingDevice(uid, devId, cmd) },
                             onAlertDevice = { uid, devId, msg -> viewModel.sendAdminAlertDevice(uid, devId, msg) },
-                            onLockDevice = { uid, devId -> viewModel.sendAdminLockDevice(uid, devId) }
+                            onLockDevice = { uid, devId -> viewModel.sendAdminLockDevice(uid, devId) }, onSetUserBlocked = { user, blocked -> viewModel.setUserBlocked(user, blocked) }, onDeleteUserData = { user -> viewModel.deleteUserData(user) }, onRefresh = { viewModel.refreshAdminData() }
                         )
                     }
                 }
