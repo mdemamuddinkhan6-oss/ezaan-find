@@ -58,8 +58,8 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          true
+          gradle assembleDebug
 
       - name: Rename APK to EZAAN-Find.apk
         run: |
