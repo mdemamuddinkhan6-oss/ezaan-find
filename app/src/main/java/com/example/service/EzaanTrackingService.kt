@@ -88,7 +88,7 @@ class EzaanTrackingService : Service() {
                     val uid = activeUid ?: Firebase.auth.currentUser?.uid ?: DevicePrefs.getActiveUid(this@EzaanTrackingService)
                     if (!uid.isNullOrBlank()) {
                         val bat = BatteryReader.read(this@EzaanTrackingService)
-                        repository.publishTelemetry(
+                        val res = repository.publishTelemetry(
                             uid = uid,
                             deviceId = deviceId,
                             consent = DevicePrefs.isConsentGiven(this@EzaanTrackingService),
@@ -99,13 +99,18 @@ class EzaanTrackingService : Service() {
                             lat = 0.0,
                             lng = 0.0,
                             accuracy = 0.0,
+                            speedMs = 0.0,
                             speedKmh = 0.0,
                             bearing = 0.0,
                             deviceAdminGranted = DeviceAdminHelper.isAdminActive(this@EzaanTrackingService),
                             alertConsent = DevicePrefs.isAlertConsent(this@EzaanTrackingService),
                             ringConsent = DevicePrefs.isRingConsent(this@EzaanTrackingService),
+                            hasFix = false,
                             hasNewLocation = true
                         )
+                        if (res.isFailure) {
+                            TrackingStateBus.setSyncError("रोकने का अपडेट नहीं गया: ${res.exceptionOrNull()?.localizedMessage ?: "नेटवर्क त्रुटि"}")
+                        }
                     }
                     stopSelf()
                 }
@@ -125,6 +130,12 @@ class EzaanTrackingService : Service() {
             else -> {
                 val uid = Firebase.auth.currentUser?.uid ?: DevicePrefs.getActiveUid(this)
                 if (uid.isNullOrBlank()) {
+                    TrackingStateBus.setSyncError("पहले लॉगिन करें।")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (!LocationReader.hasLocationPermission(this)) {
+                    TrackingStateBus.setSyncError("लोकेशन अनुमति नहीं है — सुरक्षा टैब से अनुमति दें।")
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -145,15 +156,23 @@ class EzaanTrackingService : Service() {
                         startForeground(NOTIFICATION_ID_TRACKING, notification)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Unable to enter foreground location service: ${e.message}")
+                    val msg = "बैकग्राउंड लोकेशन सर्विस शुरू नहीं हुई: ${e.localizedMessage ?: "अनुमति जांचें"}"
+                    Log.w(TAG, msg)
+                    TrackingStateBus.setSyncError(msg)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
                 TrackingStateBus.setServiceRunning(true)
+                if (!LocationReader.isLocationServicesEnabled(this)) {
+                    TrackingStateBus.setSyncError("फ़ोन का GPS / Location बंद है — कृपया चालू करें।")
+                } else {
+                    TrackingStateBus.clearSyncError()
+                }
+
                 serviceScope.launch {
                     val bat = BatteryReader.read(this@EzaanTrackingService)
-                    repository.ensureDeviceRegistered(
+                    val regRes = repository.ensureDeviceRegistered(
                         uid = uid,
                         deviceId = deviceId,
                         battery = bat.percent,
@@ -164,6 +183,20 @@ class EzaanTrackingService : Service() {
                         alertConsent = DevicePrefs.isAlertConsent(this@EzaanTrackingService),
                         ringConsent = DevicePrefs.isRingConsent(this@EzaanTrackingService)
                     )
+                    if (regRes.isFailure) {
+                        TrackingStateBus.setSyncError("डिवाइस रजिस्टर नहीं हुआ: ${regRes.exceptionOrNull()?.localizedMessage ?: "Firestore त्रुटि"}")
+                    }
+                    // Immediately push last-known location, then request a fresh high-accuracy fix
+                    val initialLast = LocationReader.getLastKnownLocation(this@EzaanTrackingService)
+                    if (initialLast != null) {
+                        lastLocation = initialLast
+                        pushNow(uid, initialLast, hasNewLocation = true)
+                    }
+                    val fresh = LocationReader.getCurrentLocation(this@EzaanTrackingService)
+                    if (fresh != null) {
+                        lastLocation = fresh
+                        pushNow(uid, fresh, hasNewLocation = true)
+                    }
                 }
                 startAdaptiveLocationLoop(uid, isMoving = true)
                 startHeartbeatLoop(uid)
@@ -177,17 +210,21 @@ class EzaanTrackingService : Service() {
         movingMode = isMoving
         locationJob?.cancel()
         locationJob = serviceScope.launch {
-            if (!LocationReader.hasLocationPermission(this@EzaanTrackingService)) return@launch
+            if (!LocationReader.hasLocationPermission(this@EzaanTrackingService)) {
+                TrackingStateBus.setSyncError("लोकेशन अनुमति हटा दी गई है।")
+                return@launch
+            }
             LocationReader.locationUpdates(this@EzaanTrackingService, movingMode = isMoving)
                 .collect { location ->
                     val prev = lastLocation
-                    val speedKmh = if (location.hasSpeed()) (location.speed * 3.6).coerceIn(0.0, 1000.0) else 0.0
+                    val speedMs = if (location.hasSpeed()) location.speed.toDouble().coerceIn(0.0, 300.0) else 0.0
+                    val speedKmh = (speedMs * 3.6).coerceIn(0.0, 1080.0)
                     val movedMeters = prev?.distanceTo(location) ?: 999f
                     lastLocation = location
                     pushNow(uid, location, hasNewLocation = true)
 
                     val now = System.currentTimeMillis()
-                    if (speedKmh >= 3.0 || movedMeters >= 15f) {
+                    if (speedKmh >= 3.0 || movedMeters >= 10f) {
                         stationarySinceMs = 0L
                         if (!movingMode) startAdaptiveLocationLoop(uid, isMoving = true)
                     } else {
@@ -204,24 +241,28 @@ class EzaanTrackingService : Service() {
         heartbeatJob?.cancel()
         heartbeatJob = serviceScope.launch {
             while (isActive) {
-                val loc = lastLocation ?: if (LocationReader.hasLocationPermission(this@EzaanTrackingService)) {
-                    LocationReader.getCurrentLocation(this@EzaanTrackingService)
-                } else null
+                if (!LocationReader.hasLocationPermission(this@EzaanTrackingService)) {
+                    TrackingStateBus.setSyncError("लोकेशन अनुमति नहीं है — सुरक्षा टैब से दें।")
+                } else if (!LocationReader.isLocationServicesEnabled(this@EzaanTrackingService)) {
+                    TrackingStateBus.setSyncError("फ़ोन का GPS / Location बंद है — कृपया चालू करें।")
+                }
+                val loc = lastLocation ?: LocationReader.getCurrentLocation(this@EzaanTrackingService)
                 val isFresh = lastLocation == null && loc != null
                 if (loc != null) lastLocation = loc
                 pushNow(uid, loc, hasNewLocation = isFresh)
-                delay(30_000L)
+                delay(20_000L)
             }
         }
     }
 
     private suspend fun pushNow(uid: String, location: Location?, hasNewLocation: Boolean) {
         val bat = BatteryReader.read(this)
-        val hasFix = location != null
+        val hasFix = location != null && (location.latitude != 0.0 || location.longitude != 0.0)
         val lat = if (hasFix) location!!.latitude else 0.0
         val lng = if (hasFix) location!!.longitude else 0.0
         val acc = if (hasFix) location!!.accuracy.toDouble() else 0.0
-        val speedKmh = if (hasFix && location!!.hasSpeed()) (location.speed * 3.6).coerceIn(0.0, 1000.0) else 0.0
+        val speedMs = if (hasFix && location!!.hasSpeed()) location.speed.toDouble().coerceIn(0.0, 300.0) else 0.0
+        val speedKmh = (speedMs * 3.6).coerceIn(0.0, 1080.0)
         val bearing = if (hasFix && location!!.hasBearing()) ((location.bearing.toDouble() % 360.0) + 360.0) % 360.0 else 0.0
 
         if (hasFix) {
@@ -238,7 +279,7 @@ class EzaanTrackingService : Service() {
             )
         }
 
-        repository.publishTelemetry(
+        val res = repository.publishTelemetry(
             uid = uid,
             deviceId = deviceId,
             consent = DevicePrefs.isConsentGiven(this),
@@ -249,13 +290,25 @@ class EzaanTrackingService : Service() {
             lat = lat,
             lng = lng,
             accuracy = acc,
+            speedMs = speedMs,
             speedKmh = speedKmh,
             bearing = bearing,
             deviceAdminGranted = DeviceAdminHelper.isAdminActive(this),
             alertConsent = DevicePrefs.isAlertConsent(this),
             ringConsent = DevicePrefs.isRingConsent(this),
+            hasFix = hasFix,
             hasNewLocation = hasNewLocation
         )
+
+        if (res.isSuccess) {
+            if (hasFix && LocationReader.isLocationServicesEnabled(this)) {
+                TrackingStateBus.markLocationSent(System.currentTimeMillis(), acc)
+            }
+        } else {
+            val err = res.exceptionOrNull()?.localizedMessage ?: "Firestore में सेव नहीं हुआ"
+            Log.w(TAG, "Telemetry write failed: $err")
+            TrackingStateBus.setSyncError("लोकेशन सेव फेल: $err")
+        }
     }
 
     private fun attachCommandListeners(uid: String) {
@@ -264,20 +317,27 @@ class EzaanTrackingService : Service() {
 
         legacyUserListener = db.collection("users").document(uid)
             .addSnapshotListener { snap, error ->
-                if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
+                if (error != null) {
+                    TrackingStateBus.setSyncError("कमांड लिसनर त्रुटि: ${error.localizedMessage}")
+                    return@addSnapshotListener
+                }
+                if (snap == null || !snap.exists()) return@addSnapshotListener
                 handleCommands(uid, snap, onDeviceOnly = false)
             }
 
         deviceDocListener = db.collection("users").document(uid)
             .collection("devices").document(deviceId)
             .addSnapshotListener { snap, error ->
-                if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
+                if (error != null) {
+                    TrackingStateBus.setSyncError("डिवाइस लिसनर त्रुटि: ${error.localizedMessage}")
+                    return@addSnapshotListener
+                }
+                if (snap == null || !snap.exists()) return@addSnapshotListener
                 handleCommands(uid, snap, onDeviceOnly = true)
             }
     }
 
     private fun handleCommands(uid: String, snap: DocumentSnapshot, onDeviceOnly: Boolean) {
-        // 1. RING COMMAND
         val ringCmd = RingCommand.fromValue(snap.getString("ringCommand"))
         when (ringCmd) {
             RingCommand.RING -> {
@@ -314,7 +374,6 @@ class EzaanTrackingService : Service() {
             RingCommand.NONE -> Unit
         }
 
-        // 2. ALERT COMMAND
         val alertCmd = AlertCommand.fromValue(snap.getString("alertCommand"))
         val alertMsg = snap.getString("alertMessage").orEmpty().trim().ifBlank { "ज़रूरी अलर्ट!" }
         when (alertCmd) {
@@ -352,7 +411,6 @@ class EzaanTrackingService : Service() {
             AlertCommand.NONE -> Unit
         }
 
-        // 3. LOCK COMMAND
         val lockCmd = LockCommand.fromValue(snap.getString("lockCommand"))
         if (lockCmd == LockCommand.LOCK) {
             val reqKey = "${onDeviceOnly}_${snap.getTimestamp("lockRequestedAt")?.seconds ?: 0L}"
@@ -386,7 +444,6 @@ class EzaanTrackingService : Service() {
             }
         }
 
-        // 4. WIPE COMMAND (ONLY allowed from own device doc; NEVER legacy user doc / admin)
         if (onDeviceOnly) {
             val wipeCmd = WipeCommand.fromValue(snap.getString("wipeCommand"))
             if (wipeCmd == WipeCommand.WIPE) {
@@ -569,11 +626,7 @@ class EzaanTrackingService : Service() {
             .addAction(0, "Stop / बंद करें", stopIntent)
             .build()
         nm.notify(NOTIFICATION_ID_ALERT, notif)
-        try {
-            startActivity(alertIntent)
-        } catch (_: Exception) {
-            // Android 14+ background activity launch limits may require full-screen notification tap
-        }
+        try { startActivity(alertIntent) } catch (_: Exception) {}
     }
 
     private fun showSimpleNotice(title: String, text: String) {
@@ -668,20 +721,14 @@ class EzaanTrackingService : Service() {
             val intent = Intent(context, EzaanTrackingService::class.java).apply {
                 action = ACTION_STOP_RING
             }
-            try {
-                context.startService(intent)
-            } catch (_: Exception) {
-            }
+            try { context.startService(intent) } catch (_: Exception) {}
         }
 
         fun stopAlert(context: Context) {
             val intent = Intent(context, EzaanTrackingService::class.java).apply {
                 action = ACTION_STOP_ALERT
             }
-            try {
-                context.startService(intent)
-            } catch (_: Exception) {
-            }
+            try { context.startService(intent) } catch (_: Exception) {}
         }
     }
 }

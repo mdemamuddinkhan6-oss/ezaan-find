@@ -180,6 +180,8 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
     val serviceRingActive by TrackingStateBus.ringActive.collectAsStateWithLifecycle()
     val alertState by TrackingStateBus.alertState.collectAsStateWithLifecycle()
     val liveFix by TrackingStateBus.liveFix.collectAsStateWithLifecycle()
+    val syncStatus by TrackingStateBus.syncStatus.collectAsStateWithLifecycle()
+    val isVerifiedAdmin by viewModel.isVerifiedAdmin.collectAsStateWithLifecycle()
     val testRingActive by viewModel.testRingActive.collectAsStateWithLifecycle()
 
     val record = (myRecordState as? UiState.Success)?.data
@@ -194,8 +196,14 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
     var emailVerified by remember { mutableStateOf(user.isEmailVerified) }
     var missingPermHint by remember { mutableStateOf(false) }
 
-    val tabs = remember(viewModel.isAdmin) {
-        if (viewModel.isAdmin) AppTab.entries else listOf(AppTab.HOME, AppTab.DEVICES, AppTab.SURAKSHA)
+    val tabs = remember(isVerifiedAdmin) {
+        if (isVerifiedAdmin) AppTab.entries else listOf(AppTab.HOME, AppTab.DEVICES, AppTab.SURAKSHA)
+    }
+
+    LaunchedEffect(isVerifiedAdmin) {
+        if (!isVerifiedAdmin && currentTab == AppTab.ADMIN) {
+            currentTab = AppTab.HOME
+        }
     }
 
     BackHandler(enabled = currentTab != AppTab.HOME && !showConsentScreen) {
@@ -260,6 +268,7 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                     try {
                         user.reload().await()
                         emailVerified = user.isEmailVerified
+                        viewModel.updateEmailVerified(user.isEmailVerified)
                     } catch (_: Exception) {
                     }
                 }
@@ -345,8 +354,16 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                 )
             )
             viewModel.notifyMessage("पहले लोकेशन अनुमति दें")
+        } else if (!snap.gpsEnabled) {
+            TrackingStateBus.setSyncError("फ़ोन का GPS / Location बंद है — कृपया इसे चालू करें।")
+            viewModel.notifyMessage("फ़ोन का GPS / Location बंद है — कृपया चालू करें")
+            try {
+                context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            } catch (_: Exception) {
+            }
         } else {
             missingPermHint = false
+            TrackingStateBus.clearSyncError()
             DevicePrefs.setConsentGiven(context, true)
             DevicePrefs.setSharingEnabled(context, true)
             viewModel.setSharing(sharing = true, consent = true)
@@ -441,10 +458,12 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                             record = record,
                             userEmail = user.email,
                             emailVerified = emailVerified,
-                            isAdmin = viewModel.isAdmin,
+                            isOwnerEmail = viewModel.isOwnerEmail,
                             localBattery = localBattery,
                             liveFix = liveFix,
+                            syncStatus = syncStatus,
                             serviceRunning = serviceRunning,
+                            gpsEnabled = permissionSnapshot.gpsEnabled,
                             missingPermissionHint = missingPermHint,
                             onOpenPermissions = { currentTab = AppTab.SURAKSHA },
                             onStartSharing = startTrackingIfReady,

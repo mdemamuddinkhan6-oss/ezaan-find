@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -51,12 +53,15 @@ import com.example.data.UserRecord
 import com.example.device.BatteryReading
 import com.example.device.DistanceFormatter
 import com.example.device.LiveFixSnapshot
+import com.example.device.SyncStatusSnapshot
 import com.example.ui.components.BatteryBadge
 import com.example.ui.components.EmbeddedOsmMap
 import com.example.ui.components.SharingStatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LiveGreen
 import com.example.ui.theme.SpaceGroteskFamily
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -64,10 +69,12 @@ fun HomeScreen(
     record: UserRecord?,
     userEmail: String?,
     emailVerified: Boolean,
-    isAdmin: Boolean,
+    isOwnerEmail: Boolean,
     localBattery: BatteryReading,
     liveFix: LiveFixSnapshot,
+    syncStatus: SyncStatusSnapshot,
     serviceRunning: Boolean,
+    gpsEnabled: Boolean,
     missingPermissionHint: Boolean,
     onOpenPermissions: () -> Unit,
     onStartSharing: () -> Unit,
@@ -83,15 +90,22 @@ fun HomeScreen(
     val consent = record?.consent == true
     val sharing = record?.sharing == true && serviceRunning
 
-    val showLat = if (liveFix.hasFix && sharing) liveFix.latitude else record?.lat ?: 0.0
-    val showLng = if (liveFix.hasFix && sharing) liveFix.longitude else record?.lng ?: 0.0
+    val showLat = if (liveFix.hasFix && sharing) liveFix.latitude else record?.resolvedLat ?: 0.0
+    val showLng = if (liveFix.hasFix && sharing) liveFix.longitude else record?.resolvedLng ?: 0.0
     val showAcc = if (liveFix.hasFix && sharing) liveFix.accuracy else record?.accuracy ?: 0.0
-    val showSpeed = if (liveFix.hasFix && sharing) liveFix.speedKmh else 0.0
+    val showSpeed = if (liveFix.hasFix && sharing) liveFix.speedKmh else record?.speedKmh ?: 0.0
     val hasCoords = sharing && (showLat != 0.0 || showLng != 0.0)
     val updatedSec = if (liveFix.updatedAtMs > 0L && sharing) {
         liveFix.updatedAtMs / 1000L
     } else {
-        record?.lastSeen?.seconds
+        record?.effectiveLastSeenSec
+    }
+
+    val lastSentText = if (syncStatus.lastSentAtMs > 0L) {
+        val formatted = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(syncStatus.lastSentAtMs))
+        String.format(Locale.US, "Last location sent: %s, accuracy %.0fm", formatted, syncStatus.lastAccuracyM)
+    } else {
+        "Last location sent: अभी प्रतीक्षा में"
     }
 
     LazyColumn(
@@ -100,10 +114,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 UserAvatar(name = record?.name ?: userEmail.orEmpty(), online = sharing, size = 48.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -122,45 +133,66 @@ fun HomeScreen(
             }
         }
 
-        if (missingPermissionHint) {
+        if (!gpsEnabled) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onErrorContainer)
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
+                        Icon(Icons.Rounded.GpsOff, contentDescription = null, tint = colors.onErrorContainer)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "लोकेशन अनुमति हटी हुई है — ऑटो-शेयर के लिए अनुमति दें",
+                            text = "फ़ोन का GPS / Location बंद है — लाइव लोकेशन के लिए चालू करें",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
                         Button(
-                            onClick = onOpenPermissions,
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                } catch (_: Exception) {}
+                            },
                             modifier = Modifier.height(48.dp)
-                        ) { Text("ठीक करें") }
+                        ) { Text("GPS चालू करें") }
                     }
+                }
+            }
+        }
+
+        if (missingPermissionHint) {
+            item {
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onErrorContainer)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "लोकेशन अनुमति हटी हुई है — अनुमति दें",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = onOpenPermissions, modifier = Modifier.height(48.dp)) { Text("ठीक करें") }
+                    }
+                }
+            }
+        }
+
+        if (!syncStatus.lastError.isNullOrBlank()) {
+            item {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = syncStatus.lastError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
 
         if (!emailVerified) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(14.dp)
-                    ) {
+                Surface(shape = RoundedCornerShape(18.dp), color = colors.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.MarkEmailRead,
                             contentDescription = null,
@@ -169,7 +201,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = if (isAdmin) "सभी यूज़र देखने हेतु ईमेल वेरीफ़ाई करें" else "ईमेल वेरीफ़ाई नहीं है",
+                            text = if (isOwnerEmail) "Admin Panel खोलने हेतु अपना ईमेल वेरीफ़ाई करें" else "ईमेल वेरीफ़ाई नहीं है",
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
@@ -177,16 +209,9 @@ fun HomeScreen(
                         Button(
                             onClick = onSendVerificationEmail,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.secondary,
-                                contentColor = colors.onSecondary
-                            ),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("send_verification_email_button")
-                        ) {
-                            Text("Verify")
-                        }
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                            modifier = Modifier.height(48.dp).testTag("send_verification_email_button")
+                        ) { Text("Verify") }
                     }
                 }
             }
@@ -228,13 +253,10 @@ fun HomeScreen(
                         color = colors.onSurface
                     )
                     Text(
-                        text = when {
-                            sharing && consent -> "नोटिफिकेशन हमेशा दिखेगा। Pause दबाते ही बंद हो जाएगी।"
-                            consent -> "चालू करने पर रीबूट के बाद भी अपने-आप जारी रहेगी।"
-                            else -> "डेटा शेयर करने से पहले अनुमति स्क्रीन देखें।"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        text = lastSentText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = SpaceGroteskFamily),
+                        color = if (syncStatus.lastSentAtMs > 0L) LiveGreen else colors.onSurfaceVariant,
+                        modifier = Modifier.testTag("last_location_sent_status")
                     )
                     Spacer(Modifier.height(14.dp))
                     Button(
@@ -250,10 +272,7 @@ fun HomeScreen(
                             containerColor = if (sharing && consent) colors.secondary else colors.primary,
                             contentColor = if (sharing && consent) colors.onSecondary else colors.onPrimary
                         ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("home_toggle_sharing_button")
+                        modifier = Modifier.fillMaxWidth().height(54.dp).testTag("home_toggle_sharing_button")
                     ) {
                         Icon(
                             imageVector = if (sharing && consent) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -273,7 +292,7 @@ fun HomeScreen(
             }
         }
 
-        // Embedded OpenStreetMap Live View (Free, no API key)
+        // Embedded OpenStreetMap Live View
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -287,11 +306,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
                     ) {
-                        Text(
-                            text = "मेरी लाइव लोकेशन (मैप)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurface
-                        )
+                        Text("मेरी लाइव लोकेशन (OSM मैप)", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                         if (hasCoords) {
                             OutlinedButton(
                                 onClick = {
@@ -311,13 +326,14 @@ fun HomeScreen(
                         latitude = showLat,
                         longitude = showLng,
                         accuracy = showAcc,
-                        hasCoords = hasCoords
+                        hasCoords = hasCoords,
+                        follow = true,
+                        markerLabel = "आप"
                     )
                 }
             }
         }
 
-        // Compact Telemetry Summary
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -329,8 +345,7 @@ fun HomeScreen(
                     HomeTelemetryRow(
                         Icons.Rounded.GpsFixed,
                         "निर्देशांक",
-                        if (hasCoords) String.format(Locale.US, "%.5f, %.5f (±%.0fm)", showLat, showLng, showAcc)
-                        else "रुका हुआ"
+                        if (hasCoords) String.format(Locale.US, "%.5f, %.5f (±%.0fm)", showLat, showLng, showAcc) else "रुका हुआ"
                     )
                     HomeTelemetryRow(
                         Icons.Rounded.Speed,
@@ -351,13 +366,8 @@ fun HomeScreen(
             }
         }
 
-        // Honest Hindi limit text
         item {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "कमांड के लिए इंटरनेट चालू होना और ऐप का Force-stop न होना ज़रूरी है। फोन बंद होने पर केवल आखिरी लोकेशन दिखेगी।",
                     style = MaterialTheme.typography.labelSmall,
@@ -367,16 +377,12 @@ fun HomeScreen(
             }
         }
 
-        // Quick actions
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenConsent,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("home_open_consent_button")
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("home_open_consent_button")
                 ) {
                     Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -386,10 +392,7 @@ fun HomeScreen(
                 OutlinedButton(
                     onClick = onTestRing,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("home_test_ring_button")
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("home_test_ring_button")
                 ) {
                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -399,14 +402,8 @@ fun HomeScreen(
                 Button(
                     onClick = onLogout,
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.surfaceContainerHigh,
-                        contentColor = colors.onSurface
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("home_logout_button")
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface),
+                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("home_logout_button")
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -426,10 +423,7 @@ private fun HomeTelemetryRow(
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(colors.surfaceContainer),
+            modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(colors.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(17.dp))
@@ -438,10 +432,7 @@ private fun HomeTelemetryRow(
         Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = SpaceGroteskFamily,
-                fontWeight = FontWeight.SemiBold
-            ),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.SemiBold),
             color = colors.onSurface
         )
     }

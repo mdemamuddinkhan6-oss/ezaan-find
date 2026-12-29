@@ -16,11 +16,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Verified admin check (blocks unverified email spoofing)
+    // Verified admin check (guards missing token claims)
     function isAdmin() {
       return isSignedIn() &&
-        request.auth.token.email_verified == true &&
-        request.auth.token.email == 'mdemamuddinkhan6@gmail.com';
+        ('email' in request.auth.token) &&
+        request.auth.token.email == 'mdemamuddinkhan6@gmail.com' &&
+        ('email_verified' in request.auth.token) &&
+        request.auth.token.email_verified == true;
     }
 
     function incoming() {
@@ -43,34 +45,49 @@ service cloud.firestore {
       return handle is string && handle.size() >= 3 && handle.size() <= 30 && handle.matches('^[a-z0-9_.\\-]+$');
     }
 
-    function isValidTimestamp(ts) {
-      return ts is timestamp && ts <= request.time;
-    }
-
-    function isValidOptionalTimestamp(data, field) {
-      return !(field in data) || data[field] == null || isValidTimestamp(data[field]);
-    }
-
-    function isValidOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
-    }
-
-    function isValidOptionalBool(data, field) {
-      return !(field in data) || data[field] is bool;
-    }
-
     function hasNoPasswordKeys(data) {
       return !data.keys().hasAny([
         'password', 'pass', 'pwd', 'plaintextPassword', 'passwordHash'
       ]);
     }
 
-    // --- Validation Helpers ---
-    function isValidUserIdLookup(data, handle) {
-      return hasNoPasswordKeys(data) &&
-        isValidHandle(handle) &&
-        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
-        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128;
+    function isAdminCommandUpdate(changed) {
+      return changed.hasOnly([
+        'ringCommand', 'ringRequestedAt', 'ringStatusReason',
+        'alertCommand', 'alertMessage', 'alertRequestedAt', 'alertStatusReason',
+        'lockCommand', 'lockRequestedAt', 'lockStatusReason',
+        'updatedAt', 'updatedAtMs'
+      ]);
+    }
+
+    // --- Core Validation (low expression count) ---
+    function isValidCoords(data) {
+      return (data.lat is number && data.lat >= -90.0 && data.lat <= 90.0) &&
+        (data.lng is number && data.lng >= -180.0 && data.lng <= 180.0) &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0));
+    }
+
+    function isValidUserTelemetry(data) {
+      return data.accuracy is number && data.accuracy >= 0.0 && data.accuracy <= 50000.0 &&
+        (!('speed' in data) || (data.speed is number && data.speed >= 0.0 && data.speed <= 300.0)) &&
+        (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0.0 && data.speedKmh <= 1080.0)) &&
+        (!('bearing' in data) || (data.bearing is number && data.bearing >= 0.0 && data.bearing <= 360.0)) &&
+        data.battery is int && data.battery >= 0 && data.battery <= 100 &&
+        (!('batteryLevel' in data) || (data.batteryLevel is int && data.batteryLevel >= 0 && data.batteryLevel <= 100)) &&
+        data.charging is bool &&
+        (!('isCharging' in data) || data.isCharging is bool) &&
+        data.online is bool &&
+        data.sharing is bool &&
+        data.consent is bool;
+    }
+
+    function isValidUserPrivacy(data) {
+      return (data.consent && data.sharing) || (
+        data.lat == 0.0 && data.lng == 0.0 &&
+        (!('latitude' in data) || data.latitude == 0.0) &&
+        (!('longitude' in data) || data.longitude == 0.0)
+      );
     }
 
     function isValidUserDoc(data) {
@@ -81,38 +98,14 @@ service cloud.firestore {
         isValidHandle(data.userId) &&
         data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20 &&
         data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
-        (data.lat is number) && data.lat >= -90.0 && data.lat <= 90.0 &&
-        (data.lng is number) && data.lng >= -180.0 && data.lng <= 180.0 &&
-        (data.accuracy is number) && data.accuracy >= 0.0 && data.accuracy <= 50000.0 &&
-        data.battery is int && data.battery >= 0 && data.battery <= 100 &&
-        data.charging is bool &&
-        data.online is bool &&
         data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
-        data.sharing is bool &&
-        data.consent is bool &&
+        isValidCoords(data) &&
+        isValidUserTelemetry(data) &&
+        isValidUserPrivacy(data) &&
         data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
         data.ringCommand in ['none', 'ring', 'stop'] &&
-        (!('alertCommand' in data) || data.alertCommand in ['none', 'alert', 'stop']) &&
-        isValidOptionalString(data, 'alertMessage', 240) &&
-        (!('alertStatus' in data) || data.alertStatus in ['idle', 'showing', 'done', 'failed']) &&
-        (!('lockCommand' in data) || data.lockCommand in ['none', 'lock']) &&
-        (!('lockStatus' in data) || data.lockStatus in ['idle', 'done', 'failed']) &&
-        isValidOptionalString(data, 'ringStatusReason', 200) &&
-        isValidOptionalString(data, 'alertStatusReason', 200) &&
-        isValidOptionalString(data, 'lockStatusReason', 200) &&
-        isValidOptionalTimestamp(data, 'ringRequestedAt') &&
-        isValidOptionalTimestamp(data, 'alertRequestedAt') &&
-        isValidOptionalTimestamp(data, 'lockRequestedAt') &&
-        isValidOptionalBool(data, 'deviceAdminGranted') &&
-        isValidOptionalBool(data, 'alertConsent') &&
-        isValidOptionalBool(data, 'ringConsent') &&
-        isValidOptionalString(data, 'appVersion', 32) &&
-        // Privacy invariant: when consent or sharing is false, live coordinates must be cleared (0, 0)
-        ((!data.consent || !data.sharing)
-          ? (data.lat == 0.0 && data.lng == 0.0)
-          : true) &&
-        isValidTimestamp(data.updatedAt) &&
-        isValidTimestamp(data.lastSeen);
+        data.updatedAt is timestamp && data.updatedAt <= request.time &&
+        data.lastSeen is timestamp && data.lastSeen <= request.time;
     }
 
     function isValidDeviceDoc(data, docId) {
@@ -121,44 +114,42 @@ service cloud.firestore {
         isValidDeviceId(data.deviceId) &&
         data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
         data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
-        data.manufacturer is string && data.manufacturer.size() >= 0 && data.manufacturer.size() <= 80 &&
+        data.manufacturer is string && data.manufacturer.size() <= 80 &&
         data.batteryLevel is int && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
+        (!('battery' in data) || (data.battery is int && data.battery >= 0 && data.battery <= 100)) &&
         data.isCharging is bool &&
+        (!('charging' in data) || data.charging is bool) &&
         data.online is bool &&
-        isValidTimestamp(data.lastSeen) &&
-        (data.latitude is number) && data.latitude >= -90.0 && data.latitude <= 90.0 &&
-        (data.longitude is number) && data.longitude >= -180.0 && data.longitude <= 180.0 &&
-        isValidTimestamp(data.locationUpdatedAt) &&
-        (data.speedKmh is number) && data.speedKmh >= 0.0 && data.speedKmh <= 1000.0 &&
-        (data.bearing is number) && data.bearing >= 0.0 && data.bearing <= 360.0 &&
+        data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+        data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+        (!('lat' in data) || (data.lat is number && data.lat >= -90.0 && data.lat <= 90.0)) &&
+        (!('lng' in data) || (data.lng is number && data.lng >= -180.0 && data.lng <= 180.0)) &&
+        (!('speed' in data) || (data.speed is number && data.speed >= 0.0 && data.speed <= 300.0)) &&
+        data.speedKmh is number && data.speedKmh >= 0.0 && data.speedKmh <= 1080.0 &&
+        data.bearing is number && data.bearing >= 0.0 && data.bearing <= 360.0 &&
         data.sharing is bool &&
         data.consent is bool &&
         data.deviceAdminGranted is bool &&
         data.alertConsent is bool &&
         data.ringConsent is bool &&
         data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
-        isValidTimestamp(data.updatedAt) &&
         data.ringCommand in ['none', 'ring', 'stop'] &&
         data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
-        isValidOptionalTimestamp(data, 'ringRequestedAt') &&
-        isValidOptionalString(data, 'ringStatusReason', 200) &&
         data.alertCommand in ['none', 'alert', 'stop'] &&
         data.alertMessage is string && data.alertMessage.size() <= 240 &&
         data.alertStatus in ['idle', 'showing', 'done', 'failed'] &&
-        isValidOptionalTimestamp(data, 'alertRequestedAt') &&
-        isValidOptionalString(data, 'alertStatusReason', 200) &&
         data.lockCommand in ['none', 'lock'] &&
         data.lockStatus in ['idle', 'done', 'failed'] &&
-        isValidOptionalTimestamp(data, 'lockRequestedAt') &&
-        isValidOptionalString(data, 'lockStatusReason', 200) &&
         data.wipeCommand in ['none', 'wipe'] &&
         data.wipeStatus in ['idle', 'done', 'failed'] &&
-        isValidOptionalTimestamp(data, 'wipeRequestedAt') &&
-        isValidOptionalString(data, 'wipeStatusReason', 200) &&
-        // Privacy invariant: when consent or sharing is false, live coordinates must be cleared (0, 0)
-        ((!data.consent || !data.sharing)
-          ? (data.latitude == 0.0 && data.longitude == 0.0)
-          : true);
+        data.lastSeen is timestamp && data.lastSeen <= request.time &&
+        data.locationUpdatedAt is timestamp && data.locationUpdatedAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time &&
+        ((data.consent && data.sharing) || (
+          data.latitude == 0.0 && data.longitude == 0.0 &&
+          (!('lat' in data) || data.lat == 0.0) &&
+          (!('lng' in data) || data.lng == 0.0)
+        ));
     }
 
     // --- /userIds/{userId}: Login lookup mapping userId -> {email, uid} ONLY (NO password) ---
@@ -172,7 +163,8 @@ service cloud.firestore {
         incoming().keys().hasAll(['email', 'uid']) &&
         incoming().keys().hasOnly(['email', 'uid']) &&
         incoming().uid == request.auth.uid &&
-        isValidUserIdLookup(incoming(), userId);
+        hasNoPasswordKeys(incoming()) &&
+        incoming().email is string && incoming().email.size() >= 5 && incoming().email.size() <= 200;
 
       allow update: if false;
       allow delete: if isSignedIn() && existing().uid == request.auth.uid;
@@ -188,9 +180,8 @@ service cloud.firestore {
       allow get: if isValidUid(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isValidUid(uid) &&
-        isOwner(uid) &&
-        hasNoPasswordKeys(incoming()) &&
+      allow create: if isOwner(uid) &&
+        isValidUid(uid) &&
         incoming().keys().hasAll([
           'name', 'userId', 'mobile', 'email',
           'lat', 'lng', 'accuracy', 'updatedAt',
@@ -202,50 +193,52 @@ service cloud.firestore {
         incoming().ringStatus == 'stopped' &&
         isValidUserDoc(incoming());
 
-      allow update: if isValidUid(uid) && isValidUserDoc(incoming()) && (
-        // Owner updates own profile, consent, sharing, telemetry, permissions, and command statuses/clears
-        (isOwner(uid) &&
-          incoming().email == existing().email &&
-          incoming().userId == existing().userId && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'mobile', 'lat', 'lng', 'accuracy', 'updatedAt',
-              'battery', 'charging', 'online', 'lastSeen',
-              'deviceModel', 'sharing', 'consent',
-              'ringStatus', 'ringStatusReason',
-              'alertStatus', 'alertStatusReason',
-              'lockStatus', 'lockStatusReason',
-              'deviceAdminGranted', 'alertConsent', 'ringConsent', 'appVersion'
-            ]) ||
-            // Owner clears or stops an incoming command on legacy user doc
-            (incoming().diff(existing()).affectedKeys().hasOnly([
-              'ringCommand', 'ringStatus', 'ringStatusReason',
-              'alertCommand', 'alertStatus', 'alertStatusReason',
-              'lockCommand', 'lockStatus', 'lockStatusReason',
-              'updatedAt'
-            ]) &&
-              incoming().ringCommand in ['none', 'stop'] &&
-              (!('alertCommand' in incoming()) || incoming().alertCommand in ['none', 'stop']) &&
-              (!('lockCommand' in incoming()) || incoming().lockCommand == 'none'))
-          )) ||
-        // Verified Admin updates ONLY ring/alert/lock command fields (+ updatedAt); NEVER wipe
-        (isAdmin() &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'ringCommand', 'ringRequestedAt', 'ringStatusReason',
-            'alertCommand', 'alertMessage', 'alertRequestedAt', 'alertStatusReason',
-            'lockCommand', 'lockRequestedAt', 'lockStatusReason',
-            'updatedAt'
-          ]))
-      );
+      allow update: if isValidUid(uid) && (isOwner(uid) || isAdmin()) &&
+        hasNoPasswordKeys(incoming()) &&
+        !('wipeCommand' in incoming()) &&
+        !('wipeStatus' in incoming()) &&
+        isValidUserDoc(incoming()) &&
+        (
+          (isOwner(uid) &&
+            incoming().email == existing().email &&
+            incoming().userId == existing().userId &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'mobile',
+                'lat', 'lng', 'latitude', 'longitude',
+                'accuracy', 'speed', 'speedKmh', 'bearing',
+                'battery', 'batteryLevel', 'charging', 'isCharging',
+                'online', 'lastSeen', 'lastSeenMs',
+                'updatedAt', 'updatedAtMs',
+                'locationUpdatedAt', 'locationUpdatedAtMs',
+                'deviceModel', 'sharing', 'consent',
+                'ringStatus', 'ringStatusReason',
+                'alertStatus', 'alertStatusReason',
+                'lockStatus', 'lockStatusReason',
+                'deviceAdminGranted', 'alertConsent', 'ringConsent', 'appVersion'
+              ]) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly([
+                'ringCommand', 'ringStatus', 'ringStatusReason',
+                'alertCommand', 'alertStatus', 'alertStatusReason',
+                'lockCommand', 'lockStatus', 'lockStatusReason',
+                'updatedAt', 'updatedAtMs'
+              ]) &&
+                incoming().ringCommand in ['none', 'stop'] &&
+                (!('alertCommand' in incoming()) || incoming().alertCommand in ['none', 'stop']) &&
+                (!('lockCommand' in incoming()) || incoming().lockCommand == 'none'))
+            )) ||
+          (isAdmin() && isAdminCommandUpdate(incoming().diff(existing()).affectedKeys()))
+        );
 
-      allow delete: if isValidUid(uid) && isOwner(uid);
+      allow delete: if isOwner(uid) && isValidUid(uid);
 
       // --- /users/{uid}/devices/{deviceId}: Multi-device per-install records ---
       match /devices/{deviceId} {
         allow get, list: if isValidUid(uid) && (isOwner(uid) || isAdmin());
 
-        allow create: if isValidUid(uid) &&
+        allow create: if isOwner(uid) &&
+          isValidUid(uid) &&
           isValidDeviceId(deviceId) &&
-          isOwner(uid) &&
           incoming().ringCommand == 'none' &&
           incoming().alertCommand == 'none' &&
           incoming().lockCommand == 'none' &&
@@ -254,20 +247,13 @@ service cloud.firestore {
 
         allow update: if isValidUid(uid) &&
           isValidDeviceId(deviceId) &&
+          (isOwner(uid) || isAdmin()) &&
           isValidDeviceDoc(incoming(), deviceId) && (
-            // Owner can update own device telemetry, consents, statuses, AND send self-service commands (incl. wipe)
             (isOwner(uid) && incoming().deviceId == existing().deviceId) ||
-            // Verified Admin can ONLY write ring/alert/lock command fields; NEVER wipe
-            (isAdmin() &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'ringCommand', 'ringRequestedAt', 'ringStatusReason',
-                'alertCommand', 'alertMessage', 'alertRequestedAt', 'alertStatusReason',
-                'lockCommand', 'lockRequestedAt', 'lockStatusReason',
-                'updatedAt'
-              ]))
+            (isAdmin() && isAdminCommandUpdate(incoming().diff(existing()).affectedKeys()))
           );
 
-        allow delete: if isValidUid(uid) && isValidDeviceId(deviceId) && isOwner(uid);
+        allow delete: if isOwner(uid) && isValidUid(uid) && isValidDeviceId(deviceId);
       }
     }
   }

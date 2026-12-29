@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
@@ -46,7 +47,8 @@ data class PermissionSnapshot(
     val batteryExemption: Boolean,
     val dndAccess: Boolean,
     val fullScreenIntent: Boolean,
-    val deviceAdminGranted: Boolean
+    val deviceAdminGranted: Boolean,
+    val gpsEnabled: Boolean
 )
 
 data class LiveAlertState(
@@ -65,6 +67,12 @@ data class LiveFixSnapshot(
     val updatedAtMs: Long = 0L
 )
 
+data class SyncStatusSnapshot(
+    val lastSentAtMs: Long = 0L,
+    val lastAccuracyM: Double = 0.0,
+    val lastError: String? = null
+)
+
 /**
  * Shared in-process state bus synchronizing EzaanTrackingService state with Compose UI & AlertActivity.
  */
@@ -81,6 +89,9 @@ object TrackingStateBus {
     private val _liveFix = MutableStateFlow(LiveFixSnapshot())
     val liveFix: StateFlow<LiveFixSnapshot> = _liveFix.asStateFlow()
 
+    private val _syncStatus = MutableStateFlow(SyncStatusSnapshot())
+    val syncStatus: StateFlow<SyncStatusSnapshot> = _syncStatus.asStateFlow()
+
     fun setServiceRunning(running: Boolean) {
         _serviceRunning.value = running
     }
@@ -95,6 +106,22 @@ object TrackingStateBus {
 
     fun updateLiveFix(fix: LiveFixSnapshot) {
         _liveFix.value = fix
+    }
+
+    fun markLocationSent(atMs: Long, accuracyM: Double) {
+        _syncStatus.value = SyncStatusSnapshot(
+            lastSentAtMs = atMs,
+            lastAccuracyM = accuracyM,
+            lastError = null
+        )
+    }
+
+    fun setSyncError(message: String) {
+        _syncStatus.value = _syncStatus.value.copy(lastError = message)
+    }
+
+    fun clearSyncError() {
+        _syncStatus.value = _syncStatus.value.copy(lastError = null)
     }
 }
 
@@ -148,6 +175,7 @@ object PermissionChecker {
             true
         }
         val adminActive = DeviceAdminHelper.isAdminActive(app)
+        val gpsEnabled = LocationReader.isLocationServicesEnabled(app)
         return PermissionSnapshot(
             fineLocation = fine,
             backgroundLocation = background,
@@ -155,7 +183,8 @@ object PermissionChecker {
             batteryExemption = batteryExempt,
             dndAccess = dnd,
             fullScreenIntent = fullScreen,
-            deviceAdminGranted = adminActive
+            deviceAdminGranted = adminActive,
+            gpsEnabled = gpsEnabled
         )
     }
 }
@@ -171,9 +200,34 @@ object LocationReader {
         return fine || coarse
     }
 
+    fun isLocationServicesEnabled(context: Context): Boolean {
+        val lm = context.applicationContext.getSystemService(LocationManager::class.java) ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            try {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun getLastKnownLocation(context: Context): Location? {
+        if (!hasLocationPermission(context)) return null
+        val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
+        return try {
+            client.lastLocation.await()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun getCurrentLocation(context: Context): Location? {
-        if (!hasLocationPermission(context)) return null
+        if (!hasLocationPermission(context) || !isLocationServicesEnabled(context)) return null
         val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
         return try {
             val fresh = client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await()
@@ -188,8 +242,8 @@ object LocationReader {
     }
 
     /**
-     * Adaptive location stream: frequent high-accuracy updates when moving,
-     * battery-balanced slower updates when stationary.
+     * Frequent high-accuracy updates while moving (5s / 5m, fastest 2s),
+     * balanced slower polling when stationary (30s / 10m).
      */
     @SuppressLint("MissingPermission")
     fun locationUpdates(
@@ -203,8 +257,8 @@ object LocationReader {
         val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
         val request = if (movingMode) {
             LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
-                .setMinUpdateIntervalMillis(3_000L)
-                .setMinUpdateDistanceMeters(3f)
+                .setMinUpdateIntervalMillis(2_000L)
+                .setMinUpdateDistanceMeters(5f)
                 .build()
         } else {
             LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 30_000L)
@@ -231,9 +285,6 @@ object LocationReader {
     }
 }
 
-/**
- * Plays loud alarm at maximum STREAM_ALARM volume with repeating vibration and restores previous volume on stop.
- */
 class RingAlarmPlayer(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
@@ -258,7 +309,6 @@ class RingAlarmPlayer(context: Context) {
                 am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
             }
         } catch (_: Exception) {
-            // DND or system policy may block override; still attempts alarm playback
         }
 
         try {
@@ -291,22 +341,15 @@ class RingAlarmPlayer(context: Context) {
 
     fun stop() {
         playing = false
-        try {
-            ringtone?.stop()
-        } catch (_: Exception) {
-        }
+        try { ringtone?.stop() } catch (_: Exception) {}
         ringtone = null
-        try {
-            vibrator?.cancel()
-        } catch (_: Exception) {
-        }
+        try { vibrator?.cancel() } catch (_: Exception) {}
         try {
             val prev = previousAlarmVolume
             if (prev != null && audioManager != null) {
                 audioManager.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0)
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
         previousAlarmVolume = null
     }
 }
@@ -316,7 +359,8 @@ object DistanceFormatter {
         if (timestampSeconds == null || timestampSeconds <= 0L) return "प्रतीक्षा में"
         val diff = (nowSeconds - timestampSeconds).coerceAtLeast(0L)
         return when {
-            diff < 45L -> "अभी"
+            diff < 5L -> "अभी"
+            diff < 60L -> "$diff सेकंड पहले"
             diff < 3600L -> "${diff / 60L} मि. पहले"
             diff < 86400L -> "${diff / 3600L} घं. पहले"
             else -> "${diff / 86400L} दिन पहले"

@@ -87,30 +87,32 @@ import kotlinx.coroutines.tasks.await
 
 private fun mapAuthError(e: Exception): String {
     if (e is FirebaseAuthInvalidCredentialsException) {
-        return "Wrong email or password / गलत ईमेल या पासवर्ड"
+        return "गलत पासवर्ड या ईमेल — सही पासवर्ड डालें या रीसेट लिंक मंगाएं।"
     }
     if (e is FirebaseAuthInvalidUserException) {
-        return "Account not found / खाता नहीं मिला"
+        return "यह खाता नहीं मिला। कृपया सही ईमेल या यूज़र आईडी डालें।"
     }
     if (e is FirebaseAuthUserCollisionException) {
-        return "Email already registered / यह ईमेल पहले से पंजीकृत है"
+        return "यह ईमेल पहले से पंजीकृत है।"
     }
     if (e is FirebaseAuthException) {
         return when (e.errorCode) {
             "ERROR_OPERATION_NOT_ALLOWED" ->
-                "Enable Email/Password in Firebase Console (Authentication → Sign-in method)."
+                "Firebase Console में Email/Password लॉगिन चालू करें।"
             "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                "Wrong password / गलत पासवर्ड"
+                "पासवर्ड गलत है — कृपया सही पासवर्ड डालें।"
             "ERROR_USER_NOT_FOUND" ->
-                "Account not found / खाता नहीं मिला"
+                "यह ईमेल खाता नहीं मिला।"
             "ERROR_WEAK_PASSWORD" ->
-                "Password too weak (min 6 chars) / पासवर्ड कम से कम 6 अक्षर"
+                "पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।"
             "ERROR_INVALID_EMAIL" ->
-                "Invalid email address / सही ईमेल डालें"
-            else -> e.localizedMessage ?: "Authentication error"
+                "कृपया सही ईमेल पता डालें।"
+            "ERROR_TOO_MANY_REQUESTS" ->
+                "बहुत ज़्यादा कोशिशें हो गईं — थोड़ी देर बाद प्रयास करें।"
+            else -> e.localizedMessage ?: "लॉगिन त्रुटि हुई।"
         }
     }
-    return e.localizedMessage ?: "Authentication failed"
+    return e.localizedMessage ?: "लॉगिन फेल हुआ।"
 }
 
 @Composable
@@ -350,7 +352,7 @@ fun AuthScreen(
                                 onClick = { showForgotDialog = true },
                                 modifier = Modifier.testTag("forgot_password_button")
                             ) {
-                                Text("Forgot password? · भूल गए?")
+                                Text("Password bhool gaye / naya password banao")
                             }
                         }
 
@@ -572,24 +574,35 @@ fun AuthScreen(
     if (showForgotDialog) {
         var resetInput by remember { mutableStateOf(loginIdOrEmail) }
         var sending by remember { mutableStateOf(false) }
+        var dialogError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showForgotDialog = false },
-            title = { Text("Reset Password · रीसेट लिंक") },
+            title = { Text("Password bhool gaye / naya password banao") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Enter your email or User ID to receive a Firebase password reset email.",
+                        text = "अपना ईमेल या यूज़र आईडी डालें। Firebase की तरफ़ से नया पासवर्ड बनाने का लिंक आपके ईमेल पर भेजा जाएगा।",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
                         value = resetInput,
-                        onValueChange = { resetInput = it },
+                        onValueChange = {
+                            resetInput = it
+                            dialogError = null
+                        },
                         singleLine = true,
-                        label = { Text("Email or User ID") },
+                        label = { Text("ईमेल या यूज़र आईडी") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("reset_email_input")
                     )
+                    if (dialogError != null) {
+                        Text(
+                            text = dialogError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -597,18 +610,18 @@ fun AuthScreen(
                     enabled = resetInput.isNotBlank() && !sending,
                     onClick = {
                         sending = true
+                        dialogError = null
                         scope.launch {
                             try {
                                 val email = resolveEmail(resetInput).getOrThrow()
                                 Firebase.auth.sendPasswordResetEmail(email).await()
-                                infoMsg = "Reset email sent to $email / रीसेट लिंक भेजा गया"
+                                infoMsg = "पासवर्ड रीसेट लिंक $email पर भेजा गया — ईमेल (या Spam फ़ोल्डर) जांचें।"
                                 errorMsg = null
                                 showForgotDialog = false
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                errorMsg = mapAuthError(e)
-                                showForgotDialog = false
+                                dialogError = mapAuthError(e)
                             } finally {
                                 sending = false
                             }
@@ -616,11 +629,11 @@ fun AuthScreen(
                     },
                     modifier = Modifier.testTag("send_reset_email_button")
                 ) {
-                    Text("Send Reset Email")
+                    Text(if (sending) "भेजा जा रहा है..." else "रीसेट लिंक भेजें")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showForgotDialog = false }) { Text("रद्द करें") }
             }
         )
     }

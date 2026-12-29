@@ -88,7 +88,7 @@ class EzaanRepository(
     }
 
     /**
-     * Atomically creates userIds/{userId} and legacy users/{uid}. NEVER stores password.
+     * Atomically creates userIds/{userId} and unified users/{uid}. NEVER stores password.
      */
     suspend fun createAccountDocs(
         uid: String,
@@ -108,6 +108,8 @@ class EzaanRepository(
             val cleanEmail = email.trim().lowercase().take(200)
             require(cleanName.isNotEmpty()) { "नाम भरें।" }
             require(cleanMobile.length >= 6) { "सही मोबाइल नंबर डालें।" }
+            val nowMs = System.currentTimeMillis()
+            val safeBat = battery.coerceIn(0, 100)
 
             val handlePayload = mapOf("email" to cleanEmail, "uid" to uid)
             val userPayload = mapOf(
@@ -117,12 +119,23 @@ class EzaanRepository(
                 "email" to cleanEmail,
                 "lat" to 0.0,
                 "lng" to 0.0,
+                "latitude" to 0.0,
+                "longitude" to 0.0,
                 "accuracy" to 0.0,
+                "speed" to 0.0,
+                "speedKmh" to 0.0,
+                "bearing" to 0.0,
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "battery" to battery.coerceIn(0, 100).toLong(),
+                "updatedAtMs" to nowMs,
+                "locationUpdatedAt" to FieldValue.serverTimestamp(),
+                "locationUpdatedAtMs" to nowMs,
+                "battery" to safeBat.toLong(),
+                "batteryLevel" to safeBat.toLong(),
                 "charging" to charging,
+                "isCharging" to charging,
                 "online" to true,
                 "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to nowMs,
                 "deviceModel" to deviceModelString(),
                 "sharing" to false,
                 "consent" to false,
@@ -152,10 +165,6 @@ class EzaanRepository(
         }
     }
 
-    /**
-     * Ensures this installation's users/{uid}/devices/{deviceId} document exists without
-     * overwriting pending remote commands.
-     */
     suspend fun ensureDeviceRegistered(
         uid: String,
         deviceId: String,
@@ -171,19 +180,29 @@ class EzaanRepository(
         return try {
             val ref = deviceRef(uid, deviceId)
             val snap = ref.get().await()
+            val nowMs = System.currentTimeMillis()
+            val safeBat = battery.coerceIn(0, 100)
             if (!snap.exists()) {
                 val payload = mapOf(
                     "deviceId" to deviceId,
                     "deviceName" to deviceModelString(),
                     "model" to deviceModelOnly(),
                     "manufacturer" to deviceManufacturer(),
-                    "batteryLevel" to battery.coerceIn(0, 100),
+                    "battery" to safeBat,
+                    "batteryLevel" to safeBat,
+                    "charging" to charging,
                     "isCharging" to charging,
                     "online" to true,
                     "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastSeenMs" to nowMs,
+                    "lat" to 0.0,
+                    "lng" to 0.0,
                     "latitude" to 0.0,
                     "longitude" to 0.0,
+                    "accuracy" to 0.0,
                     "locationUpdatedAt" to FieldValue.serverTimestamp(),
+                    "locationUpdatedAtMs" to nowMs,
+                    "speed" to 0.0,
                     "speedKmh" to 0.0,
                     "bearing" to 0.0,
                     "sharing" to (consent && sharing),
@@ -193,6 +212,7 @@ class EzaanRepository(
                     "ringConsent" to ringConsent,
                     "appVersion" to BuildConfig.VERSION_NAME,
                     "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtMs" to nowMs,
                     "ringCommand" to RingCommand.NONE.value,
                     "ringStatus" to RingStatus.STOPPED.value,
                     "ringStatusReason" to "",
@@ -214,15 +234,19 @@ class EzaanRepository(
                         "deviceName" to deviceModelString(),
                         "model" to deviceModelOnly(),
                         "manufacturer" to deviceManufacturer(),
-                        "batteryLevel" to battery.coerceIn(0, 100),
+                        "battery" to safeBat,
+                        "batteryLevel" to safeBat,
+                        "charging" to charging,
                         "isCharging" to charging,
                         "online" to true,
                         "lastSeen" to FieldValue.serverTimestamp(),
+                        "lastSeenMs" to nowMs,
                         "deviceAdminGranted" to deviceAdminGranted,
                         "alertConsent" to alertConsent,
                         "ringConsent" to ringConsent,
                         "appVersion" to BuildConfig.VERSION_NAME,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to nowMs
                     )
                 ).await()
             }
@@ -266,7 +290,7 @@ class EzaanRepository(
                     snap.documents.mapNotNull { DeviceRecord.fromSnapshot(it) }
                         .sortedWith(
                             compareByDescending<DeviceRecord> { it.online }
-                                .thenByDescending { it.lastSeen?.seconds ?: 0L }
+                                .thenByDescending { it.effectiveLastSeenSec }
                         )
                 }
                 .catch { error ->
@@ -317,7 +341,7 @@ class EzaanRepository(
                     grouped.mapValues { (_, list) ->
                         list.sortedWith(
                             compareByDescending<DeviceRecord> { it.online }
-                                .thenByDescending { it.lastSeen?.seconds ?: 0L }
+                                .thenByDescending { it.effectiveLastSeenSec }
                         )
                     }
                 }
@@ -341,24 +365,19 @@ class EzaanRepository(
         return try {
             val uid = requireUserId()
             path = "users/$uid"
-            val userUpdates = mapOf(
+            val nowMs = System.currentTimeMillis()
+            val updates = mapOf(
                 "deviceAdminGranted" to deviceAdminGranted,
                 "alertConsent" to alertConsent,
                 "ringConsent" to ringConsent,
                 "appVersion" to BuildConfig.VERSION_NAME,
-                "updatedAt" to FieldValue.serverTimestamp()
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs
             )
-            val devUpdates = mapOf(
-                "deviceAdminGranted" to deviceAdminGranted,
-                "alertConsent" to alertConsent,
-                "ringConsent" to ringConsent,
-                "appVersion" to BuildConfig.VERSION_NAME,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            userRef(uid).update(userUpdates).await()
+            userRef(uid).update(updates).await()
             val dRef = deviceRef(uid, deviceId)
             if (dRef.get().await().exists()) {
-                dRef.update(devUpdates).await()
+                dRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -374,31 +393,30 @@ class EzaanRepository(
         return try {
             val uid = requireUserId()
             path = "users/$uid"
-            val userUpdates = mutableMapOf<String, Any>(
+            val nowMs = System.currentTimeMillis()
+            val updates = mutableMapOf<String, Any>(
                 "consent" to consent,
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "lastSeen" to FieldValue.serverTimestamp()
-            )
-            val devUpdates = mutableMapOf<String, Any>(
-                "consent" to consent,
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "lastSeen" to FieldValue.serverTimestamp()
+                "updatedAtMs" to nowMs,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to nowMs
             )
             if (!consent) {
-                userUpdates["sharing"] = false
-                userUpdates["lat"] = 0.0
-                userUpdates["lng"] = 0.0
-                userUpdates["accuracy"] = 0.0
-                devUpdates["sharing"] = false
-                devUpdates["latitude"] = 0.0
-                devUpdates["longitude"] = 0.0
-                devUpdates["speedKmh"] = 0.0
-                devUpdates["bearing"] = 0.0
+                updates["sharing"] = false
+                updates["online"] = false
+                updates["lat"] = 0.0
+                updates["lng"] = 0.0
+                updates["latitude"] = 0.0
+                updates["longitude"] = 0.0
+                updates["accuracy"] = 0.0
+                updates["speed"] = 0.0
+                updates["speedKmh"] = 0.0
+                updates["bearing"] = 0.0
             }
-            userRef(uid).update(userUpdates).await()
+            userRef(uid).update(updates).await()
             val dRef = deviceRef(uid, deviceId)
             if (dRef.get().await().exists()) {
-                dRef.update(devUpdates).await()
+                dRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -419,33 +437,30 @@ class EzaanRepository(
             val uid = requireUserId()
             path = "users/$uid"
             val active = sharing && consent
-            val userUpdates = mutableMapOf<String, Any>(
+            val nowMs = System.currentTimeMillis()
+            val updates = mutableMapOf<String, Any>(
                 "consent" to consent,
                 "sharing" to active,
-                "online" to true,
+                "online" to active,
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "lastSeen" to FieldValue.serverTimestamp()
-            )
-            val devUpdates = mutableMapOf<String, Any>(
-                "consent" to consent,
-                "sharing" to active,
-                "online" to true,
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "lastSeen" to FieldValue.serverTimestamp()
+                "updatedAtMs" to nowMs,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to nowMs
             )
             if (!active) {
-                userUpdates["lat"] = 0.0
-                userUpdates["lng"] = 0.0
-                userUpdates["accuracy"] = 0.0
-                devUpdates["latitude"] = 0.0
-                devUpdates["longitude"] = 0.0
-                devUpdates["speedKmh"] = 0.0
-                devUpdates["bearing"] = 0.0
+                updates["lat"] = 0.0
+                updates["lng"] = 0.0
+                updates["latitude"] = 0.0
+                updates["longitude"] = 0.0
+                updates["accuracy"] = 0.0
+                updates["speed"] = 0.0
+                updates["speedKmh"] = 0.0
+                updates["bearing"] = 0.0
             }
-            userRef(uid).update(userUpdates).await()
+            userRef(uid).update(updates).await()
             val dRef = deviceRef(uid, deviceId)
             if (dRef.get().await().exists()) {
-                dRef.update(devUpdates).await()
+                dRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -457,7 +472,11 @@ class EzaanRepository(
     }
 
     /**
-     * Publishes telemetry to BOTH legacy users/{uid} and per-device users/{uid}/devices/{deviceId}.
+     * Publishes UNIFIED telemetry fields to BOTH users/{uid} and users/{uid}/devices/{deviceId}:
+     * lat, lng, latitude, longitude, accuracy, speed (m/s), speedKmh, bearing,
+     * battery, batteryLevel, charging, isCharging, online, lastSeen/lastSeenMs,
+     * updatedAt/updatedAtMs, locationUpdatedAt/locationUpdatedAtMs.
+     * When active=true and hasFix=false, preserves existing coordinates instead of overwriting with 0,0.
      */
     suspend fun publishTelemetry(
         uid: String,
@@ -470,65 +489,81 @@ class EzaanRepository(
         lat: Double,
         lng: Double,
         accuracy: Double,
+        speedMs: Double,
         speedKmh: Double,
         bearing: Double,
         deviceAdminGranted: Boolean,
         alertConsent: Boolean,
         ringConsent: Boolean,
-        hasNewLocation: Boolean = true
+        hasFix: Boolean,
+        hasNewLocation: Boolean
     ): Result<Unit> {
         val path = "users/$uid/devices/$deviceId"
         return try {
             val active = consent && sharing
-            val safeLat = if (active) lat.coerceIn(-90.0, 90.0) else 0.0
-            val safeLng = if (active) lng.coerceIn(-180.0, 180.0) else 0.0
-            val safeAcc = if (active) accuracy.coerceIn(0.0, 50000.0) else 0.0
-            val safeSpeed = if (active) speedKmh.coerceIn(0.0, 1000.0) else 0.0
-            val safeBearing = if (active) ((bearing % 360.0) + 360.0) % 360.0 else 0.0
+            val nowMs = System.currentTimeMillis()
             val safeBat = battery.coerceIn(0, 100)
+            val safeLat = lat.coerceIn(-90.0, 90.0)
+            val safeLng = lng.coerceIn(-180.0, 180.0)
+            val safeAcc = accuracy.coerceIn(0.0, 50000.0)
+            val safeSpeedMs = speedMs.coerceIn(0.0, 300.0)
+            val safeSpeedKmh = speedKmh.coerceIn(0.0, 1080.0)
+            val safeBearing = ((bearing % 360.0) + 360.0) % 360.0
 
-            val userUpdates = mutableMapOf<String, Any>(
+            val sharedTelemetry = mutableMapOf<String, Any>(
                 "consent" to consent,
                 "sharing" to active,
                 "online" to online,
-                "battery" to safeBat.toLong(),
+                "battery" to safeBat,
+                "batteryLevel" to safeBat,
                 "charging" to charging,
-                "deviceModel" to deviceModelString(),
+                "isCharging" to charging,
                 "deviceAdminGranted" to deviceAdminGranted,
                 "alertConsent" to alertConsent,
                 "ringConsent" to ringConsent,
                 "appVersion" to BuildConfig.VERSION_NAME,
-                "lat" to safeLat,
-                "lng" to safeLng,
-                "accuracy" to safeAcc,
                 "lastSeen" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+                "lastSeenMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs
             )
+
+            if (!active) {
+                sharedTelemetry["lat"] = 0.0
+                sharedTelemetry["lng"] = 0.0
+                sharedTelemetry["latitude"] = 0.0
+                sharedTelemetry["longitude"] = 0.0
+                sharedTelemetry["accuracy"] = 0.0
+                sharedTelemetry["speed"] = 0.0
+                sharedTelemetry["speedKmh"] = 0.0
+                sharedTelemetry["bearing"] = 0.0
+                sharedTelemetry["locationUpdatedAt"] = FieldValue.serverTimestamp()
+                sharedTelemetry["locationUpdatedAtMs"] = nowMs
+            } else if (hasFix) {
+                sharedTelemetry["lat"] = safeLat
+                sharedTelemetry["lng"] = safeLng
+                sharedTelemetry["latitude"] = safeLat
+                sharedTelemetry["longitude"] = safeLng
+                sharedTelemetry["accuracy"] = safeAcc
+                sharedTelemetry["speed"] = safeSpeedMs
+                sharedTelemetry["speedKmh"] = safeSpeedKmh
+                sharedTelemetry["bearing"] = safeBearing
+                if (hasNewLocation) {
+                    sharedTelemetry["locationUpdatedAt"] = FieldValue.serverTimestamp()
+                    sharedTelemetry["locationUpdatedAtMs"] = nowMs
+                }
+            }
+
+            val userUpdates = sharedTelemetry.toMutableMap().apply {
+                put("deviceModel", deviceModelString())
+            }
             userRef(uid).update(userUpdates).await()
 
             val dRef = deviceRef(uid, deviceId)
-            val devUpdates = mutableMapOf<String, Any>(
-                "deviceName" to deviceModelString(),
-                "model" to deviceModelOnly(),
-                "manufacturer" to deviceManufacturer(),
-                "batteryLevel" to safeBat,
-                "isCharging" to charging,
-                "online" to online,
-                "lastSeen" to FieldValue.serverTimestamp(),
-                "latitude" to safeLat,
-                "longitude" to safeLng,
-                "speedKmh" to safeSpeed,
-                "bearing" to safeBearing,
-                "sharing" to active,
-                "consent" to consent,
-                "deviceAdminGranted" to deviceAdminGranted,
-                "alertConsent" to alertConsent,
-                "ringConsent" to ringConsent,
-                "appVersion" to BuildConfig.VERSION_NAME,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (hasNewLocation || !active) {
-                devUpdates["locationUpdatedAt"] = FieldValue.serverTimestamp()
+            val devUpdates = sharedTelemetry.toMutableMap().apply {
+                put("deviceName", deviceModelString())
+                put("model", deviceModelOnly())
+                put("manufacturer", deviceManufacturer())
             }
             if (dRef.get().await().exists()) {
                 dRef.update(devUpdates).await()
@@ -536,7 +571,8 @@ class EzaanRepository(
                 ensureDeviceRegistered(
                     uid, deviceId, safeBat, charging, consent, active,
                     deviceAdminGranted, alertConsent, ringConsent
-                )
+                ).getOrThrow()
+                dRef.update(devUpdates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -553,8 +589,10 @@ class EzaanRepository(
         onDeviceOnly: Boolean,
         fields: Map<String, Any>
     ): Result<Unit> {
+        val nowMs = System.currentTimeMillis()
         val withTs = fields.toMutableMap().apply {
             put("updatedAt", FieldValue.serverTimestamp())
+            put("updatedAtMs", nowMs)
         }
         return try {
             val dRef = deviceRef(uid, deviceId)
@@ -562,9 +600,8 @@ class EzaanRepository(
                 dRef.update(withTs).await()
             }
             if (!onDeviceOnly) {
-                // Only write keys valid on legacy user doc (never wipe fields)
                 val userSafe = withTs.filterKeys { !it.startsWith("wipe") }
-                if (userSafe.size > 1) {
+                if (userSafe.size > 2) {
                     userRef(uid).update(userSafe).await()
                 }
             }
@@ -577,9 +614,6 @@ class EzaanRepository(
         }
     }
 
-    /**
-     * Owner self-service command on OWN device doc (ring, alert, lock, OR wipe).
-     */
     suspend fun sendOwnDeviceCommand(
         deviceId: String,
         updates: Map<String, Any>
@@ -590,6 +624,7 @@ class EzaanRepository(
             path = "users/$uid/devices/$deviceId"
             val payload = updates.toMutableMap().apply {
                 put("updatedAt", FieldValue.serverTimestamp())
+                put("updatedAtMs", System.currentTimeMillis())
             }
             deviceRef(uid, deviceId).update(payload).await()
             Result.success(Unit)
@@ -601,9 +636,6 @@ class EzaanRepository(
         }
     }
 
-    /**
-     * Verified Admin command on user doc OR device doc. NEVER sends wipe commands.
-     */
     suspend fun sendAdminCommandToUser(
         targetUid: String,
         updates: Map<String, Any>
@@ -613,6 +645,7 @@ class EzaanRepository(
             requireUserId()
             val safe = updates.filterKeys { !it.startsWith("wipe") }.toMutableMap().apply {
                 put("updatedAt", FieldValue.serverTimestamp())
+                put("updatedAtMs", System.currentTimeMillis())
             }
             userRef(targetUid).update(safe).await()
             Result.success(Unit)
@@ -634,6 +667,7 @@ class EzaanRepository(
             requireUserId()
             val safe = updates.filterKeys { !it.startsWith("wipe") }.toMutableMap().apply {
                 put("updatedAt", FieldValue.serverTimestamp())
+                put("updatedAtMs", System.currentTimeMillis())
             }
             deviceRef(targetUid, targetDeviceId).update(safe).await()
             Result.success(Unit)
