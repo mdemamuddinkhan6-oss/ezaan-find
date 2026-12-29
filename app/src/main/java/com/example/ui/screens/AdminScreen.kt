@@ -346,8 +346,7 @@ fun AdminScreen(
     }
 
     if (deleteTarget != null) { AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("User data delete karein?") }, text = { Text(deleteTarget!!.name + " (@" + deleteTarget!!.userId + ") ka sirf app data record Firestore se delete hoga. Phone wipe/reset nahi hoga.") }, confirmButton = { Button(onClick = { val target = deleteTarget!!; deleteTarget = null; onDeleteUserData(target) }, modifier = Modifier.testTag("admin_delete_confirm_button")) { Text("Delete karein") } }, dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Band karein") } }) }; if (alertTarget != null) {
-        AlertDialog(
-            onDismissRequest = { alertTarget = null },
+        if (alertTarget != null) { AlertDialog(onDismissRequest = { alertTarget = null },
             title = { Text("अलर्ट संदेश भेजें") },
             text = {
                 OutlinedTextField(
