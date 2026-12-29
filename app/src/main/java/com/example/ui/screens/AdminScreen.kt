@@ -106,7 +106,7 @@ fun AdminScreen(
     onLockUser: (String) -> Unit,
     onRingDevice: (String, String, RingCommand) -> Unit,
     onAlertDevice: (String, String, String) -> Unit,
-    onLockDevice: (String, String) -> Unit,
+    onLockDevice: (String, String) -> Unit, onSetUserBlocked: (UserRecord, Boolean) -> Unit = { _, _ -> }, onDeleteUserData: (UserRecord) -> Unit = {}, onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -116,7 +116,7 @@ fun AdminScreen(
     var selectedTarget by remember { mutableStateOf<SelectedTrackTarget?>(null) }
     var followEnabled by remember { mutableStateOf(true) }
     var alertTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // uid to optional deviceId
-    var alertText by remember { mutableStateOf("") }
+    var alertText by remember { mutableStateOf("") }; var deleteTarget by remember { mutableStateOf<UserRecord?>(null) }
     var nowSeconds by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
     // 1-second ticker so "X सेकंड पहले" and Live/Stale labels stay accurate in real time.
@@ -226,7 +226,7 @@ fun AdminScreen(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("admin_search_input")
+                    .testTag("admin_search_input")); item { OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth().testTag("admin_refresh_button")) { Text("Refresh") } }; item { Spacer(Modifier.height(0.dp)
             )
         }
 
@@ -337,7 +337,7 @@ fun AdminScreen(
                             onLockUser = { onLockUser(user.uid) },
                             onRingDevice = { devId -> onRingDevice(user.uid, devId, RingCommand.RING) },
                             onAlertDevice = { devId -> alertTarget = user.uid to devId; alertText = "" },
-                            onLockDevice = { devId -> onLockDevice(user.uid, devId) }
+                            onLockDevice = { devId -> onLockDevice(user.uid, devId) }, onToggleBlocked = { onSetUserBlocked(user, !user.blocked) }, onDeleteData = { deleteTarget = user }
                         )
                     }
                 }
@@ -345,7 +345,7 @@ fun AdminScreen(
         }
     }
 
-    if (alertTarget != null) {
+    if (deleteTarget != null) { AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("User data delete karein?") }, text = { Text(deleteTarget!!.name + " (@" + deleteTarget!!.userId + ") ka sirf app data record Firestore se delete hoga. Phone wipe/reset nahi hoga.") }, confirmButton = { Button(onClick = { val target = deleteTarget!!; deleteTarget = null; onDeleteUserData(target) }, modifier = Modifier.testTag("admin_delete_confirm_button")) { Text("Delete karein") } }, dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Band karein") } }) }; if (alertTarget != null) {
         AlertDialog(
             onDismissRequest = { alertTarget = null },
             title = { Text("अलर्ट संदेश भेजें") },
@@ -541,7 +541,7 @@ private fun AdminUserCard(
     onLockUser: () -> Unit,
     onRingDevice: (String) -> Unit,
     onAlertDevice: (String) -> Unit,
-    onLockDevice: (String) -> Unit
+    onLockDevice: (String) -> Unit, onToggleBlocked: () -> Unit = {}, onDeleteData: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val userHealth = resolveHealth(user.online, user.sharingLive, user.effectiveLastSeenSec, nowSeconds)
@@ -646,7 +646,7 @@ private fun AdminUserCard(
                 }
             }
 
-            if (devices.isNotEmpty()) {
+            if (user.blocked) { Text(text = "BLOCKED — sharing band hai", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium) }; Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = onToggleBlocked, modifier = Modifier.weight(1f).testTag("admin_block_button_" + user.uid)) { Text(if (user.blocked) "Unblock" else "Block") }; OutlinedButton(onClick = onDeleteData, modifier = Modifier.weight(1f).testTag("admin_delete_button_" + user.uid)) { Text("Data Delete") } }; if (devices.isNotEmpty()) {
                 Text(
                     "डिवाइस (${devices.size})",
                     style = MaterialTheme.typography.labelMedium,
