@@ -313,7 +313,7 @@ fun AuthScreen(
                         }
                     }
 
-                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; errorMsg = null; infoMsg = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; errorMsg = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading && !loading, modifier = Modifier.fillMaxWidth().testTag("google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; if (mode == 0) {
+                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; errorMsg = null; infoMsg = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; errorMsg = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading && !isBusy, modifier = Modifier.fillMaxWidth().testTag("google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; if (mode == 0) {
                         if (mode == 0) { // LOGIN FORM: User ID OR Email + Password
                         OutlinedTextField(
                             value = loginIdOrEmail,
@@ -608,7 +608,7 @@ fun AuthScreen(
                         )
                     }
                 }
-            },
+                        } } },
             confirmButton = {
                 Button(
                     enabled = resetInput.isNotBlank() && !sending,
