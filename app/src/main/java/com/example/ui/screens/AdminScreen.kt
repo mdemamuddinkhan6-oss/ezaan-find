@@ -226,7 +226,7 @@ fun AdminScreen(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("admin_search_input")); item { OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth().testTag("admin_refresh_button")) { Text("Refresh") } }; item { Spacer(Modifier.height(0.dp)
+                    .testTag("admin_search_input")) }; item { OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth().testTag("admin_refresh_button")) { Text("Refresh") } }; item { Spacer(Modifier.height(0.dp)
             )
         }
 
