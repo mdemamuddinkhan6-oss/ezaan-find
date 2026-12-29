@@ -376,8 +376,8 @@ fun AdminScreen(
     }
 }
 
-@Composable
-private fun LiveTrackingPanel(
+    } @Composable
+ private fun LiveTrackingPanel(
     title: String,
     health: TrackHealth,
     latitude: Double,
