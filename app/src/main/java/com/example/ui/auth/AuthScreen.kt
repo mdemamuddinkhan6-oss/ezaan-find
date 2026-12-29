@@ -643,7 +643,7 @@ fun AuthScreen(
     }
 }
 
-fun performLogout(context: Context, onDone: () -> Unit) {
+} fun performLogout(context: Context, onDone: () -> Unit) {
     Firebase.auth.signOut()
     onDone()
 }
