@@ -657,7 +657,7 @@ class EzaanRepository(
         }
     }
 
-    suspend fun sendAdminCommandToDevice(
+    suspend fun setUserBlocked(uid: String, blocked: Boolean) { val now = System.currentTimeMillis(); db.collection("users").document(uid).update(mapOf("blocked" to blocked, "blockedAt" to if (blocked) now else 0L, "blockedReason" to if (blocked) "Admin ne block kiya hai" else "")).await(); if (blocked) { val devices = db.collection("users").document(uid).collection("devices").get().await(); for (doc in devices.documents) { doc.reference.update(mapOf("sharing" to false, "online" to false, "updatedAt" to now)).await() } } } suspend fun deleteUserData(uid: String, userId: String) { val userRef = db.collection("users").document(uid); val snap = userRef.get().await(); val handle = userId.ifBlank { snap.getString("userId") ?: "" }; val devices = userRef.collection("devices").get().await(); val batch = db.batch(); for (doc in devices.documents) batch.delete(doc.reference); if (handle.isNotBlank()) { val handleRef = db.collection("userIds").document(handle); val handleSnap = handleRef.get().await(); if (handleSnap.getString("uid") == uid) batch.delete(handleRef) }; batch.delete(userRef); batch.commit().await() } suspend fun refreshAdminUsers() { db.collection("users").get(com.google.firebase.firestore.Source.SERVER).await() } suspend fun sendAdminCommandToDevice(
         targetUid: String,
         targetDeviceId: String,
         updates: Map<String, Any>
