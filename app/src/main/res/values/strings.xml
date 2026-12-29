@@ -2,4 +2,4 @@
     <string name="app_name">EZAAN Find</string>
     <string name="device_admin_label">EZAAN Find सुरक्षा एडमिन</string>
     <string name="device_admin_description">आपकी अनुमति से केवल आपका फ़ोन लॉक करने और आपके अपने पासवर्ड + RESET कन्फर्मेशन पर डेटा रीसेट करने के लिए।</string>
-</resources>
+<string name="default_web_client_id" translatable="false">1087607818866-mr68m8v8d4k7a4jpbnha3riq4tgblr3a.apps.googleusercontent.com</string></resources>
