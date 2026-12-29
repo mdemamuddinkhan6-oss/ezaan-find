@@ -72,6 +72,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import androidx.credentials.CredentialManager
+import androidx.compose.material3.OutlinedButton
+import com.example.auth.mapPasswordResetErrorToHindi
+import com.example.auth.onGoogleSignInClicked
 import com.example.data.EzaanRepository
 import com.example.device.BatteryReader
 import com.example.ui.theme.SpaceGroteskFamily
@@ -121,7 +125,7 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope(); val credentialManager = remember(context) { CredentialManager.create(context) }; var isGoogleLoading by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Login, 1 = Sign Up
@@ -309,7 +313,7 @@ fun AuthScreen(
                         }
                     }
 
-                    if (mode == 0) {
+                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; errorMsg = null; infoMsg = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; errorMsg = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading && !loading, modifier = Modifier.fillMaxWidth().testTag("google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; if (mode == 0) {
                         // LOGIN FORM: User ID OR Email + Password
                         OutlinedTextField(
                             value = loginIdOrEmail,
@@ -581,11 +585,11 @@ fun AuthScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "अपना ईमेल या यूज़र आईडी डालें। Firebase की तरफ़ से नया पासवर्ड बनाने का लिंक आपके ईमेल पर भेजा जाएगा।",
+                        text = "अपना ईमेल या यूज़र आईडी डालें। Pehli baar hai to pehle Google se login karo, password wahi banega. Firebase की तरफ़ से नया पासवर्ड बनाने का लिंक आपके ईमेल पर भेजा जाएगा।",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    OutlinedTextField(
-                        value = resetInput,
+                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; dialogError = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; showForgotDialog = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; dialogError = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading, modifier = Modifier.fillMaxWidth().testTag("reset_google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; OutlinedTextField(
+                        OutlinedTextField(value = resetInput,
                         onValueChange = {
                             resetInput = it
                             dialogError = null
@@ -615,13 +619,13 @@ fun AuthScreen(
                             try {
                                 val email = resolveEmail(resetInput).getOrThrow()
                                 Firebase.auth.sendPasswordResetEmail(email).await()
-                                infoMsg = "पासवर्ड रीसेट लिंक $email पर भेजा गया — ईमेल (या Spam फ़ोल्डर) जांचें।"
+                                infoMsg = "Agar is email ka account bana hai to reset link $email par bheja gaya hai — ईमेल (या Spam फ़ोल्डर) जांचें।"
                                 errorMsg = null
                                 showForgotDialog = false
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                dialogError = mapAuthError(e)
+                                dialogError = mapPasswordResetErrorToHindi(e)
                             } finally {
                                 sending = false
                             }
