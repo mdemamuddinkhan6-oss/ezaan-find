@@ -44,11 +44,29 @@ data class PermissionSnapshot(
     val backgroundLocation: Boolean,
     val notifications: Boolean,
     val batteryExemption: Boolean,
-    val dndAccess: Boolean
+    val dndAccess: Boolean,
+    val fullScreenIntent: Boolean,
+    val deviceAdminGranted: Boolean
+)
+
+data class LiveAlertState(
+    val active: Boolean = false,
+    val message: String = "",
+    val source: String = "device"
+)
+
+data class LiveFixSnapshot(
+    val hasFix: Boolean = false,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracy: Double = 0.0,
+    val speedKmh: Double = 0.0,
+    val bearing: Double = 0.0,
+    val updatedAtMs: Long = 0L
 )
 
 /**
- * Shared in-process state bus synchronizing EzaanTrackingService ring/service state with Compose UI.
+ * Shared in-process state bus synchronizing EzaanTrackingService state with Compose UI & AlertActivity.
  */
 object TrackingStateBus {
     private val _serviceRunning = MutableStateFlow(false)
@@ -57,12 +75,26 @@ object TrackingStateBus {
     private val _ringActive = MutableStateFlow(false)
     val ringActive: StateFlow<Boolean> = _ringActive.asStateFlow()
 
+    private val _alertState = MutableStateFlow(LiveAlertState())
+    val alertState: StateFlow<LiveAlertState> = _alertState.asStateFlow()
+
+    private val _liveFix = MutableStateFlow(LiveFixSnapshot())
+    val liveFix: StateFlow<LiveFixSnapshot> = _liveFix.asStateFlow()
+
     fun setServiceRunning(running: Boolean) {
         _serviceRunning.value = running
     }
 
     fun setRingActive(active: Boolean) {
         _ringActive.value = active
+    }
+
+    fun setAlertState(active: Boolean, message: String = "", source: String = "device") {
+        _alertState.value = LiveAlertState(active = active, message = message, source = source)
+    }
+
+    fun updateLiveFix(fix: LiveFixSnapshot) {
+        _liveFix.value = fix
     }
 }
 
@@ -110,12 +142,20 @@ object PermissionChecker {
         val batteryExempt = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: false
         val nm = app.getSystemService(NotificationManager::class.java)
         val dnd = nm?.isNotificationPolicyAccessGranted ?: false
+        val fullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            nm?.canUseFullScreenIntent() ?: false
+        } else {
+            true
+        }
+        val adminActive = DeviceAdminHelper.isAdminActive(app)
         return PermissionSnapshot(
             fineLocation = fine,
             backgroundLocation = background,
             notifications = notifications,
             batteryExemption = batteryExempt,
-            dndAccess = dnd
+            dndAccess = dnd,
+            fullScreenIntent = fullScreen,
+            deviceAdminGranted = adminActive
         )
     }
 }
@@ -147,17 +187,31 @@ object LocationReader {
         }
     }
 
+    /**
+     * Adaptive location stream: frequent high-accuracy updates when moving,
+     * battery-balanced slower updates when stationary.
+     */
     @SuppressLint("MissingPermission")
-    fun locationUpdates(context: Context, intervalMs: Long = 15_000L): Flow<Location> = callbackFlow {
+    fun locationUpdates(
+        context: Context,
+        movingMode: Boolean = true
+    ): Flow<Location> = callbackFlow {
         if (!hasLocationPermission(context)) {
             close()
             return@callbackFlow
         }
         val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
-        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, intervalMs)
-            .setMinUpdateIntervalMillis(10_000L)
-            .setMinUpdateDistanceMeters(5f)
-            .build()
+        val request = if (movingMode) {
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
+                .setMinUpdateIntervalMillis(3_000L)
+                .setMinUpdateDistanceMeters(3f)
+                .build()
+        } else {
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 30_000L)
+                .setMinUpdateIntervalMillis(15_000L)
+                .setMinUpdateDistanceMeters(10f)
+                .build()
+        }
 
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
@@ -204,7 +258,7 @@ class RingAlarmPlayer(context: Context) {
                 am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
             }
         } catch (_: Exception) {
-            // DND or policy restriction may block stream volume override; alarm still attempts playback
+            // DND or system policy may block override; still attempts alarm playback
         }
 
         try {
@@ -259,13 +313,13 @@ class RingAlarmPlayer(context: Context) {
 
 object DistanceFormatter {
     fun formatRelativeTime(timestampSeconds: Long?, nowSeconds: Long = System.currentTimeMillis() / 1000L): String {
-        if (timestampSeconds == null || timestampSeconds <= 0L) return "Waiting / प्रतीक्षा"
+        if (timestampSeconds == null || timestampSeconds <= 0L) return "प्रतीक्षा में"
         val diff = (nowSeconds - timestampSeconds).coerceAtLeast(0L)
         return when {
-            diff < 45L -> "Just now / अभी"
-            diff < 3600L -> "${diff / 60L}m ago / ${diff / 60L} मि."
-            diff < 86400L -> "${diff / 3600L}h ago / ${diff / 3600L} घं."
-            else -> "${diff / 86400L}d ago / ${diff / 86400L} दि."
+            diff < 45L -> "अभी"
+            diff < 3600L -> "${diff / 60L} मि. पहले"
+            diff < 86400L -> "${diff / 3600L} घं. पहले"
+            else -> "${diff / 86400L} दिन पहले"
         }
     }
 }

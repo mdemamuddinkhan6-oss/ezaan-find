@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,12 +22,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -37,17 +42,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.UserRecord
 import com.example.device.BatteryReading
 import com.example.device.DistanceFormatter
+import com.example.device.LiveFixSnapshot
 import com.example.ui.components.BatteryBadge
+import com.example.ui.components.EmbeddedOsmMap
 import com.example.ui.components.SharingStatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LiveGreen
 import com.example.ui.theme.SpaceGroteskFamily
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -56,7 +66,10 @@ fun HomeScreen(
     emailVerified: Boolean,
     isAdmin: Boolean,
     localBattery: BatteryReading,
+    liveFix: LiveFixSnapshot,
     serviceRunning: Boolean,
+    missingPermissionHint: Boolean,
+    onOpenPermissions: () -> Unit,
     onStartSharing: () -> Unit,
     onPauseSharing: () -> Unit,
     onOpenConsent: () -> Unit,
@@ -66,8 +79,20 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val consent = record?.consent == true
     val sharing = record?.sharing == true && serviceRunning
+
+    val showLat = if (liveFix.hasFix && sharing) liveFix.latitude else record?.lat ?: 0.0
+    val showLng = if (liveFix.hasFix && sharing) liveFix.longitude else record?.lng ?: 0.0
+    val showAcc = if (liveFix.hasFix && sharing) liveFix.accuracy else record?.accuracy ?: 0.0
+    val showSpeed = if (liveFix.hasFix && sharing) liveFix.speedKmh else 0.0
+    val hasCoords = sharing && (showLat != 0.0 || showLng != 0.0)
+    val updatedSec = if (liveFix.updatedAtMs > 0L && sharing) {
+        liveFix.updatedAtMs / 1000L
+    } else {
+        record?.lastSeen?.seconds
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -83,23 +108,48 @@ fun HomeScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = record?.name?.ifBlank { "EZAAN User" } ?: "EZAAN User",
+                        text = record?.name?.ifBlank { "EZAAN यूज़र" } ?: "EZAAN यूज़र",
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.onSurface
                     )
                     Text(
-                        text = buildString {
-                            if (!record?.userId.isNullOrBlank()) append("@${record?.userId} · ")
-                            append(userEmail.orEmpty())
-                        },
+                        text = "@${record?.userId.orEmpty()} · v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
+                BatteryBadge(percent = localBattery.percent, charging = localBattery.charging)
             }
         }
 
-        // Unverified email notice (crucial for admin mdemamuddinkhan6@gmail.com)
+        if (missingPermissionHint) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onErrorContainer)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "लोकेशन अनुमति हटी हुई है — ऑटो-शेयर के लिए अनुमति दें",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = onOpenPermissions,
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("ठीक करें") }
+                    }
+                }
+            }
+        }
+
         if (!emailVerified) {
             item {
                 Surface(
@@ -118,18 +168,12 @@ fun HomeScreen(
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isAdmin) "Verify admin email to unlock all users" else "Email not verified yet",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.onSecondaryContainer
-                            )
-                            Text(
-                                text = "Tap to send verification link",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSecondaryContainer.copy(alpha = 0.85f)
-                            )
-                        }
+                        Text(
+                            text = if (isAdmin) "सभी यूज़र देखने हेतु ईमेल वेरीफ़ाई करें" else "ईमेल वेरीफ़ाई नहीं है",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
                         Button(
                             onClick = onSendVerificationEmail,
                             shape = RoundedCornerShape(12.dp),
@@ -151,48 +195,48 @@ fun HomeScreen(
         // Live Sharing Hero Card
         item {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = colors.surfaceContainerLowest,
                 tonalElevation = 2.dp,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (sharing && consent) LiveGreen.copy(alpha = 0.45f) else colors.outlineVariant.copy(alpha = 0.6f)
+                    color = if (sharing && consent) LiveGreen.copy(alpha = 0.5f) else colors.outlineVariant.copy(alpha = 0.6f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         SharingStatusPill(consent = consent, sharing = sharing)
-                        BatteryBadge(percent = localBattery.percent, charging = localBattery.charging)
+                        Text(
+                            text = "अपडेट: ${DistanceFormatter.formatRelativeTime(updatedSec)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant
+                        )
                     }
-
-                    Spacer(Modifier.height(14.dp))
-
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         text = when {
-                            sharing && consent -> "Foreground tracking active"
-                            consent -> "Sharing is paused"
-                            else -> "Waiting for your consent"
+                            sharing && consent -> "लाइव लोकेशन चालू है"
+                            consent -> "शेयरिंग रुकी हुई है"
+                            else -> "पहले सहमति आवश्यक है"
                         },
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.onSurface
                     )
                     Text(
                         text = when {
-                            sharing && consent -> "नोटिफिकेशन चालू है — लोकेशन और बैटरी साझा हो रही है"
-                            consent -> "लोकेशन अभी रुकी हुई है (Cleared)"
-                            else -> "साझा करने से पहले आपकी सहमति आवश्यक है"
+                            sharing && consent -> "नोटिफिकेशन हमेशा दिखेगा। Pause दबाते ही बंद हो जाएगी।"
+                            consent -> "चालू करने पर रीबूट के बाद भी अपने-आप जारी रहेगी।"
+                            else -> "डेटा शेयर करने से पहले अनुमति स्क्रीन देखें।"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-
-                    Spacer(Modifier.height(16.dp))
-
+                    Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = {
                             when {
@@ -218,9 +262,9 @@ fun HomeScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = when {
-                                !consent -> "Review Consent · अनुमति दें"
-                                sharing -> "Pause Sharing · शेयरिंग रोकें"
-                                else -> "Start Live Sharing · लाइव करें"
+                                !consent -> "अनुमति दें"
+                                sharing -> "शेयरिंग रोकें (Pause)"
+                                else -> "लाइव लोकेशन चालू करें"
                             },
                             style = MaterialTheme.typography.titleSmall
                         )
@@ -229,7 +273,7 @@ fun HomeScreen(
             }
         }
 
-        // Telemetry Details Card
+        // Embedded OpenStreetMap Live View (Free, no API key)
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -237,88 +281,136 @@ fun HomeScreen(
                 border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TelemetryRow(
-                        icon = Icons.Rounded.GpsFixed,
-                        label = "Last Location · लोकेशन",
-                        value = if (record?.hasCoords == true) {
-                            String.format(
-                                java.util.Locale.US,
-                                "%.5f, %.5f (±%.0fm)",
-                                record.lat,
-                                record.lng,
-                                record.accuracy
-                            )
-                        } else {
-                            "Cleared / रुका हुआ"
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "मेरी लाइव लोकेशन (मैप)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface
+                        )
+                        if (hasCoords) {
+                            OutlinedButton(
+                                onClick = {
+                                    val uri = Uri.parse("https://maps.google.com/?q=$showLat,$showLng")
+                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Map, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Maps")
+                            }
                         }
-                    )
-                    TelemetryRow(
-                        icon = Icons.Rounded.BatteryChargingFull,
-                        label = "Battery · बैटरी",
-                        value = "${localBattery.percent}% ${if (localBattery.charging) "(Charging)" else "(Unplugged)"}"
-                    )
-                    TelemetryRow(
-                        icon = Icons.Rounded.PhoneAndroid,
-                        label = "Device · फ़ोन मॉडल",
-                        value = record?.deviceModel?.ifBlank { "Android" } ?: "Android"
-                    )
-                    TelemetryRow(
-                        icon = Icons.Rounded.Shield,
-                        label = "Last Sync · अंतिम अपडेट",
-                        value = DistanceFormatter.formatRelativeTime(record?.lastSeen?.seconds)
+                    }
+
+                    EmbeddedOsmMap(
+                        latitude = showLat,
+                        longitude = showLng,
+                        accuracy = showAcc,
+                        hasCoords = hasCoords
                     )
                 }
             }
         }
 
-        // Actions Card
+        // Compact Telemetry Summary
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surfaceContainerLowest,
+                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeTelemetryRow(
+                        Icons.Rounded.GpsFixed,
+                        "निर्देशांक",
+                        if (hasCoords) String.format(Locale.US, "%.5f, %.5f (±%.0fm)", showLat, showLng, showAcc)
+                        else "रुका हुआ"
+                    )
+                    HomeTelemetryRow(
+                        Icons.Rounded.Speed,
+                        "स्पीड",
+                        if (hasCoords) String.format(Locale.US, "%.1f km/h", showSpeed) else "0.0 km/h"
+                    )
+                    HomeTelemetryRow(
+                        Icons.Rounded.BatteryChargingFull,
+                        "बैटरी",
+                        "${localBattery.percent}% ${if (localBattery.charging) "(चार्ज हो रहा है)" else "(चार्जिंग बंद)"}"
+                    )
+                    HomeTelemetryRow(
+                        Icons.Rounded.PhoneAndroid,
+                        "फ़ोन मॉडल",
+                        record?.deviceModel?.ifBlank { "Android" } ?: "Android"
+                    )
+                }
+            }
+        }
+
+        // Honest Hindi limit text
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "कमांड के लिए इंटरनेट चालू होना और ऐप का Force-stop न होना ज़रूरी है। फोन बंद होने पर केवल आखिरी लोकेशन दिखेगी।",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        // Quick actions
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenConsent,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("home_open_consent_button")
                 ) {
                     Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Consent Screen · सहमति देखें", style = MaterialTheme.typography.labelLarge)
+                    Text("सहमति स्क्रीन देखें")
                 }
 
                 OutlinedButton(
                     onClick = onTestRing,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("home_test_ring_button")
                 ) {
                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Test Max-Volume Ring · रिंग टेस्ट", style = MaterialTheme.typography.labelLarge)
+                    Text("रिंग टेस्ट करें")
                 }
 
                 Button(
                     onClick = onLogout,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.surfaceContainerHigh,
                         contentColor = colors.onSurface
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("home_logout_button")
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Logout · लॉग आउट", style = MaterialTheme.typography.labelLarge)
+                    Text("लॉग आउट")
                 }
             }
         }
@@ -326,7 +418,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun TelemetryRow(
+private fun HomeTelemetryRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     value: String
@@ -335,24 +427,22 @@ private fun TelemetryRow(
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
                 .background(colors.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(17.dp))
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = colors.onSurface
-            )
-        }
+        Spacer(Modifier.width(10.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = colors.onSurface
+        )
     }
 }

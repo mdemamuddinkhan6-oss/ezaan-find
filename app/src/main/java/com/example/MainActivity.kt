@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -53,6 +55,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -61,10 +65,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.ui.i18n.AppLanguage
 import com.example.data.EzaanRepository
 import com.example.data.UiState
 import com.example.device.BatteryReader
+import com.example.device.DeviceAdminHelper
+import com.example.device.DevicePrefs
 import com.example.device.PermissionChecker
 import com.example.device.RingAlarmPlayer
 import com.example.device.TrackingStateBus
@@ -72,11 +77,13 @@ import com.example.service.EzaanTrackingService
 import com.example.ui.MainViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performLogout
+import com.example.ui.i18n.AppLanguage
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.ConsentScreen
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.PermissionsScreen
+import com.example.ui.screens.MyDevicesScreen
 import com.example.ui.screens.RingReceiverOverlay
+import com.example.ui.screens.SurakshaScreen
 import com.example.ui.theme.EzaanTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -105,9 +112,10 @@ private enum class AppTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("tab_home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
-    PERMISSIONS("tab_permissions", "Access", Icons.Rounded.VerifiedUser, Icons.Outlined.VerifiedUser),
-    ADMIN("tab_admin", "Admin", Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings)
+    HOME("tab_home", "होम", Icons.Rounded.Home, Icons.Outlined.Home),
+    DEVICES("tab_devices", "मेरे डिवाइस", Icons.Rounded.Devices, Icons.Outlined.Devices),
+    SURAKSHA("tab_suraksha", "सुरक्षा", Icons.Rounded.Shield, Icons.Outlined.Shield),
+    ADMIN("tab_admin", "एडमिन", Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings)
 }
 
 @Composable
@@ -145,6 +153,7 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val testAlarmPlayer = remember(context) { RingAlarmPlayer(context) }
+    val deviceId = remember(context) { DevicePrefs.getDeviceId(context) }
 
     val viewModel: MainViewModel = viewModel(
         key = user.uid,
@@ -155,6 +164,7 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                 MainViewModel(
                     repository = EzaanRepository(db),
                     currentUserId = user.uid,
+                    deviceId = DevicePrefs.getDeviceId(app),
                     currentUser = user
                 )
             }
@@ -162,33 +172,90 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
     )
 
     val myRecordState by viewModel.myRecord.collectAsStateWithLifecycle()
+    val myDevicesState by viewModel.myDevices.collectAsStateWithLifecycle()
     val adminUsersState by viewModel.adminUsers.collectAsStateWithLifecycle()
+    val adminDevicesByUser by viewModel.adminDevicesByUser.collectAsStateWithLifecycle()
     val localBattery by viewModel.localBattery.collectAsStateWithLifecycle()
     val serviceRunning by TrackingStateBus.serviceRunning.collectAsStateWithLifecycle()
     val serviceRingActive by TrackingStateBus.ringActive.collectAsStateWithLifecycle()
+    val alertState by TrackingStateBus.alertState.collectAsStateWithLifecycle()
+    val liveFix by TrackingStateBus.liveFix.collectAsStateWithLifecycle()
     val testRingActive by viewModel.testRingActive.collectAsStateWithLifecycle()
 
     val record = (myRecordState as? UiState.Success)?.data
+    val myDevicesList = (myDevicesState as? UiState.Success)?.data.orEmpty()
+
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var showConsentScreen by remember { mutableStateOf(false) }
     var consentAutoPrompted by remember { mutableStateOf(false) }
     var permissionSnapshot by remember { mutableStateOf(PermissionChecker.snapshot(context)) }
+    var ringConsent by remember { mutableStateOf(DevicePrefs.isRingConsent(context)) }
+    var alertConsent by remember { mutableStateOf(DevicePrefs.isAlertConsent(context)) }
     var emailVerified by remember { mutableStateOf(user.isEmailVerified) }
+    var missingPermHint by remember { mutableStateOf(false) }
 
     val tabs = remember(viewModel.isAdmin) {
-        if (viewModel.isAdmin) AppTab.entries else listOf(AppTab.HOME, AppTab.PERMISSIONS)
+        if (viewModel.isAdmin) AppTab.entries else listOf(AppTab.HOME, AppTab.DEVICES, AppTab.SURAKSHA)
     }
 
     BackHandler(enabled = currentTab != AppTab.HOME && !showConsentScreen) {
         currentTab = AppTab.HOME
     }
 
-    // Refresh permissions & emailVerified whenever returning from Android settings
+    // Register own device & auto-resume foreground tracking if consented + sharing ON + permission granted
+    LaunchedEffect(user.uid) {
+        DevicePrefs.setActiveUid(context, user.uid)
+        val snap = PermissionChecker.snapshot(context)
+        permissionSnapshot = snap
+        val bat = BatteryReader.read(context)
+        viewModel.updateLocalBattery(bat)
+
+        val persistedConsent = DevicePrefs.isConsentGiven(context)
+        val persistedSharing = DevicePrefs.isSharingEnabled(context)
+
+        viewModel.ensureDeviceRegistered(
+            battery = bat,
+            consent = persistedConsent,
+            sharing = persistedSharing && snap.fineLocation,
+            deviceAdminGranted = snap.deviceAdminGranted,
+            alertConsent = alertConsent,
+            ringConsent = ringConsent
+        )
+        viewModel.syncSecuritySettings(
+            deviceAdminGranted = snap.deviceAdminGranted,
+            alertConsent = DevicePrefs.isAlertConsent(context),
+            ringConsent = DevicePrefs.isRingConsent(context)
+        )
+
+        if (persistedConsent && persistedSharing) {
+            if (snap.fineLocation) {
+                missingPermHint = false
+                EzaanTrackingService.start(context)
+            } else {
+                missingPermHint = true
+                viewModel.notifyMessage("लोकेशन अनुमति हटाई गई है — सुरक्षा टैब से दोबारा दें")
+            }
+        }
+    }
+
+    // Refresh permissions, Device Admin, and emailVerified on resume
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                permissionSnapshot = PermissionChecker.snapshot(context)
+                val snap = PermissionChecker.snapshot(context)
+                permissionSnapshot = snap
                 viewModel.updateLocalBattery(BatteryReader.read(context))
+                viewModel.syncSecuritySettings(
+                    deviceAdminGranted = snap.deviceAdminGranted,
+                    alertConsent = DevicePrefs.isAlertConsent(context),
+                    ringConsent = DevicePrefs.isRingConsent(context)
+                )
+                if (DevicePrefs.isConsentGiven(context) && DevicePrefs.isSharingEnabled(context) && snap.fineLocation) {
+                    missingPermHint = false
+                    if (!TrackingStateBus.serviceRunning.value) {
+                        EzaanTrackingService.start(context)
+                    }
+                }
                 scope.launch {
                     try {
                         user.reload().await()
@@ -202,16 +269,19 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Prompt consent screen once on first load if user has not consented yet
+    // Prompt consent once if not consented yet
     LaunchedEffect(myRecordState) {
         val loaded = myRecordState as? UiState.Success ?: return@LaunchedEffect
-        if (!consentAutoPrompted && loaded.data != null && !loaded.data.consent) {
+        val remoteConsent = loaded.data?.consent == true
+        if (remoteConsent && !DevicePrefs.isConsentGiven(context)) {
+            DevicePrefs.setConsentGiven(context, true)
+        }
+        if (!consentAutoPrompted && loaded.data != null && !remoteConsent && !DevicePrefs.isConsentGiven(context)) {
             consentAutoPrompted = true
             showConsentScreen = true
         }
     }
 
-    // Periodically refresh local battery reading in UI
     LaunchedEffect(Unit) {
         while (true) {
             viewModel.updateLocalBattery(BatteryReader.read(context))
@@ -223,7 +293,6 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         viewModel.toastEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
     }
 
-    // Local test ring alarm lifecycle
     LaunchedEffect(testRingActive) {
         if (testRingActive) testAlarmPlayer.start() else testAlarmPlayer.stop()
     }
@@ -231,47 +300,55 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         onDispose { testAlarmPlayer.stop() }
     }
 
-    // Permission launchers
+    // Permission & Device Admin launchers
     val fineLocationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        permissionSnapshot = PermissionChecker.snapshot(context)
-    }
+    ) { permissionSnapshot = PermissionChecker.snapshot(context) }
 
     val backgroundLocationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {
-        permissionSnapshot = PermissionChecker.snapshot(context)
-    }
+    ) { permissionSnapshot = PermissionChecker.snapshot(context) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
+    ) { permissionSnapshot = PermissionChecker.snapshot(context) }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
     ) {
-        permissionSnapshot = PermissionChecker.snapshot(context)
+        val snap = PermissionChecker.snapshot(context)
+        permissionSnapshot = snap
+        viewModel.syncSecuritySettings(snap.deviceAdminGranted, alertConsent, ringConsent)
+        viewModel.notifyMessage(if (snap.deviceAdminGranted) "Device Admin चालू हुआ" else "Device Admin चालू नहीं हुआ")
     }
 
     val sendVerification: () -> Unit = {
         scope.launch {
             try {
                 user.sendEmailVerification().await()
-                viewModel.notifyMessage("Verification link sent to ${user.email}")
+                viewModel.notifyMessage("वेरीफ़िकेशन लिंक ${user.email} पर भेजा गया")
             } catch (e: Exception) {
-                viewModel.notifyMessage(e.localizedMessage ?: "Failed to send verification email")
+                viewModel.notifyMessage(e.localizedMessage ?: "ईमेल नहीं भेजा जा सका")
             }
         }
     }
 
     val startTrackingIfReady: () -> Unit = {
-        if (!permissionSnapshot.fineLocation) {
-            currentTab = AppTab.PERMISSIONS
+        val snap = PermissionChecker.snapshot(context)
+        permissionSnapshot = snap
+        if (!snap.fineLocation) {
+            currentTab = AppTab.SURAKSHA
             fineLocationLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
-            viewModel.notifyMessage("Grant location permission first / लोकेशन अनुमति दें")
+            viewModel.notifyMessage("पहले लोकेशन अनुमति दें")
         } else {
+            missingPermHint = false
+            DevicePrefs.setConsentGiven(context, true)
+            DevicePrefs.setSharingEnabled(context, true)
             viewModel.setSharing(sharing = true, consent = true)
             EzaanTrackingService.start(context)
         }
@@ -281,10 +358,14 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         ConsentScreen(
             onAgree = {
                 showConsentScreen = false
+                DevicePrefs.setConsentGiven(context, true)
                 viewModel.setConsent(true) {
-                    if (!permissionSnapshot.fineLocation || !permissionSnapshot.backgroundLocation) {
-                        currentTab = AppTab.PERMISSIONS
+                    val snap = PermissionChecker.snapshot(context)
+                    permissionSnapshot = snap
+                    if (!snap.fineLocation || !snap.backgroundLocation) {
+                        currentTab = AppTab.SURAKSHA
                     } else {
+                        DevicePrefs.setSharingEnabled(context, true)
                         EzaanTrackingService.start(context)
                         viewModel.setSharing(sharing = true, consent = true)
                     }
@@ -292,6 +373,8 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
             },
             onNotNow = {
                 showConsentScreen = false
+                DevicePrefs.setConsentGiven(context, false)
+                DevicePrefs.setSharingEnabled(context, false)
                 EzaanTrackingService.pauseAndStop(context)
                 viewModel.setConsent(false)
             }
@@ -360,9 +443,13 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                             emailVerified = emailVerified,
                             isAdmin = viewModel.isAdmin,
                             localBattery = localBattery,
+                            liveFix = liveFix,
                             serviceRunning = serviceRunning,
+                            missingPermissionHint = missingPermHint,
+                            onOpenPermissions = { currentTab = AppTab.SURAKSHA },
                             onStartSharing = startTrackingIfReady,
                             onPauseSharing = {
+                                DevicePrefs.setSharingEnabled(context, false)
                                 EzaanTrackingService.pauseAndStop(context)
                                 viewModel.setSharing(sharing = false, consent = true)
                             },
@@ -371,13 +458,37 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                             onTestRing = { viewModel.startTestRing() },
                             onLogout = {
                                 testAlarmPlayer.stop()
+                                DevicePrefs.clearSessionKeepingDeviceId(context)
                                 EzaanTrackingService.pauseAndStop(context)
                                 performLogout(context) {}
                             }
                         )
 
-                        AppTab.PERMISSIONS -> PermissionsScreen(
+                        AppTab.DEVICES -> MyDevicesScreen(
+                            devicesState = myDevicesState,
+                            currentDeviceId = deviceId,
+                            onRingDevice = { targetId, ring -> viewModel.sendOwnDeviceRing(targetId, ring) },
+                            onAlertDevice = { targetId, msg -> viewModel.sendOwnDeviceAlert(targetId, msg) },
+                            onLockDevice = { targetId -> viewModel.sendOwnDeviceLock(targetId) }
+                        )
+
+                        AppTab.SURAKSHA -> SurakshaScreen(
                             snapshot = permissionSnapshot,
+                            currentUser = user,
+                            currentDeviceId = deviceId,
+                            myDevices = myDevicesList,
+                            ringConsent = ringConsent,
+                            alertConsent = alertConsent,
+                            onToggleRingConsent = { enabled ->
+                                ringConsent = enabled
+                                DevicePrefs.setRingConsent(context, enabled)
+                                viewModel.syncSecuritySettings(permissionSnapshot.deviceAdminGranted, alertConsent, enabled)
+                            },
+                            onToggleAlertConsent = { enabled ->
+                                alertConsent = enabled
+                                DevicePrefs.setAlertConsent(context, enabled)
+                                viewModel.syncSecuritySettings(permissionSnapshot.deviceAdminGranted, enabled, ringConsent)
+                            },
                             onRequestFineLocation = {
                                 fineLocationLauncher.launch(
                                     arrayOf(
@@ -399,12 +510,13 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                                 ) {
                                     backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                                 } else {
-                                    val intent = Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                        Uri.fromParts("package", context.packageName, null)
-                                    )
                                     try {
-                                        context.startActivity(intent)
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            )
+                                        )
                                     } catch (_: Exception) {
                                     }
                                 }
@@ -428,19 +540,55 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
                                     }
                                 }
                             },
+                            onRequestFullScreenIntent = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    try {
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                    }
+                                } else {
+                                    viewModel.notifyMessage("इस Android वर्ज़न में फुल-स्क्रीन अलर्ट पहले से चालू है")
+                                }
+                            },
                             onRequestDndAccess = {
                                 try {
                                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                                 } catch (_: Exception) {
                                 }
-                            }
+                            },
+                            onEnableDeviceAdmin = {
+                                try {
+                                    deviceAdminLauncher.launch(DeviceAdminHelper.createEnableAdminIntent(context))
+                                } catch (_: Exception) {
+                                    viewModel.notifyMessage("Device Admin सेटिंग नहीं खुल सकी")
+                                }
+                            },
+                            onDisableDeviceAdmin = {
+                                DeviceAdminHelper.disableAdmin(context)
+                                val snap = PermissionChecker.snapshot(context)
+                                permissionSnapshot = snap
+                                viewModel.syncSecuritySettings(snap.deviceAdminGranted, alertConsent, ringConsent)
+                                viewModel.notifyMessage("Device Admin बंद कर दिया गया")
+                            },
+                            onTriggerRemoteWipe = { targetId -> viewModel.sendOwnDeviceWipe(targetId) },
+                            onShowMessage = { msg -> viewModel.notifyMessage(msg) }
                         )
 
                         AppTab.ADMIN -> AdminScreen(
                             usersState = adminUsersState,
+                            devicesByUser = adminDevicesByUser,
                             emailVerified = emailVerified,
                             onSendVerificationEmail = sendVerification,
-                            onRingUser = { uid, cmd -> viewModel.sendAdminRingCommand(uid, cmd) }
+                            onRingUser = { uid, cmd -> viewModel.sendAdminRingUser(uid, cmd) },
+                            onAlertUser = { uid, msg -> viewModel.sendAdminAlertUser(uid, msg) },
+                            onLockUser = { uid -> viewModel.sendAdminLockUser(uid) },
+                            onRingDevice = { uid, devId, cmd -> viewModel.sendAdminRingDevice(uid, devId, cmd) },
+                            onAlertDevice = { uid, devId, msg -> viewModel.sendAdminAlertDevice(uid, devId, msg) },
+                            onLockDevice = { uid, devId -> viewModel.sendAdminLockDevice(uid, devId) }
                         )
                     }
                 }
@@ -448,22 +596,31 @@ private fun AuthenticatedEzaanApp(user: FirebaseUser) {
         }
     }
 
-    // Real foreground-service ring alert OR local test ring alert
-    if (serviceRingActive) {
+    if (alertState.active) {
+        Dialog(
+            onDismissRequest = { EzaanTrackingService.stopAlert(context) },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            FullScreenAlertContent(
+                message = alertState.message.ifBlank { "ज़रूरी अलर्ट!" },
+                onStop = { EzaanTrackingService.stopAlert(context) }
+            )
+        }
+    } else if (serviceRingActive) {
         RingReceiverOverlay(
-            senderName = "Admin Ring Alert",
-            note = "Loud alarm active · बंद करने के लिए Stop दबाएं",
+            senderName = "EZAAN Find Ring",
+            note = "तेज़ अलार्म बज रहा है · बंद करने के लिए Stop दबाएं",
             isTestMode = false,
-            lang = AppLanguage.BOTH,
+            lang = AppLanguage.HI,
             onAcknowledge = { EzaanTrackingService.stopRing(context) },
             onStop = { EzaanTrackingService.stopRing(context) }
         )
     } else if (testRingActive) {
         RingReceiverOverlay(
             senderName = record?.name?.ifBlank { "EZAAN Find" } ?: "EZAAN Find",
-            note = "Max-volume alarm test · रिंग टेस्ट चालू है",
+            note = "रिंग टेस्ट चालू है",
             isTestMode = true,
-            lang = AppLanguage.BOTH,
+            lang = AppLanguage.HI,
             onAcknowledge = {
                 testAlarmPlayer.stop()
                 viewModel.stopTestRing()

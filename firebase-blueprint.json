@@ -5,20 +5,14 @@
       "description": "Public single-document lookup mapping a unique lowercase userId handle to email and uid for login. Never stores passwords.",
       "type": "object",
       "properties": {
-        "email": {
-          "type": "string",
-          "description": "Account email address used to complete Firebase Auth sign-in."
-        },
-        "uid": {
-          "type": "string",
-          "description": "Firebase Authentication UID owning this handle."
-        }
+        "email": { "type": "string" },
+        "uid": { "type": "string" }
       },
       "required": ["email", "uid"]
     },
     "UserRecord": {
-      "title": "User Telemetry & Safety Record",
-      "description": "User profile, consent, sharing state, foreground GPS/battery telemetry, and ring alert state.",
+      "title": "Legacy User Telemetry & Command Record",
+      "description": "Backward-compatible user profile, consent, sharing state, foreground GPS/battery telemetry, and ring/alert/lock command state. Never stores passwords or wipe commands.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -36,8 +30,23 @@
         "deviceModel": { "type": "string" },
         "sharing": { "type": "boolean" },
         "consent": { "type": "boolean" },
-        "ringStatus": { "type": "string", "enum": ["ringing", "stopped"] },
-        "ringCommand": { "type": "string", "enum": ["none", "ring", "stop"] }
+        "deviceAdminGranted": { "type": "boolean" },
+        "alertConsent": { "type": "boolean" },
+        "ringConsent": { "type": "boolean" },
+        "appVersion": { "type": "string" },
+        "ringCommand": { "type": "string", "enum": ["none", "ring", "stop"] },
+        "ringStatus": { "type": "string", "enum": ["ringing", "stopped", "done", "failed"] },
+        "ringRequestedAt": { "type": "string", "format": "date-time" },
+        "ringStatusReason": { "type": "string" },
+        "alertCommand": { "type": "string", "enum": ["none", "alert", "stop"] },
+        "alertMessage": { "type": "string" },
+        "alertStatus": { "type": "string", "enum": ["idle", "showing", "done", "failed"] },
+        "alertRequestedAt": { "type": "string", "format": "date-time" },
+        "alertStatusReason": { "type": "string" },
+        "lockCommand": { "type": "string", "enum": ["none", "lock"] },
+        "lockStatus": { "type": "string", "enum": ["idle", "done", "failed"] },
+        "lockRequestedAt": { "type": "string", "format": "date-time" },
+        "lockStatusReason": { "type": "string" }
       },
       "required": [
         "name", "userId", "mobile", "email",
@@ -45,6 +54,62 @@
         "battery", "charging", "online", "lastSeen",
         "deviceModel", "sharing", "consent",
         "ringStatus", "ringCommand"
+      ]
+    },
+    "DeviceRecord": {
+      "title": "Per-Device Telemetry & Command Record",
+      "description": "Per-installation multi-device record with live GPS/speed/bearing, battery, consents, Device Admin status, and remote commands. Wipe is owner self-service only.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "model": { "type": "string" },
+        "manufacturer": { "type": "string" },
+        "batteryLevel": { "type": "integer" },
+        "isCharging": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationUpdatedAt": { "type": "string", "format": "date-time" },
+        "speedKmh": { "type": "number" },
+        "bearing": { "type": "number" },
+        "sharing": { "type": "boolean" },
+        "consent": { "type": "boolean" },
+        "deviceAdminGranted": { "type": "boolean" },
+        "alertConsent": { "type": "boolean" },
+        "ringConsent": { "type": "boolean" },
+        "appVersion": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "ringCommand": { "type": "string", "enum": ["none", "ring", "stop"] },
+        "ringStatus": { "type": "string", "enum": ["ringing", "stopped", "done", "failed"] },
+        "ringRequestedAt": { "type": "string", "format": "date-time" },
+        "ringStatusReason": { "type": "string" },
+        "alertCommand": { "type": "string", "enum": ["none", "alert", "stop"] },
+        "alertMessage": { "type": "string" },
+        "alertStatus": { "type": "string", "enum": ["idle", "showing", "done", "failed"] },
+        "alertRequestedAt": { "type": "string", "format": "date-time" },
+        "alertStatusReason": { "type": "string" },
+        "lockCommand": { "type": "string", "enum": ["none", "lock"] },
+        "lockStatus": { "type": "string", "enum": ["idle", "done", "failed"] },
+        "lockRequestedAt": { "type": "string", "format": "date-time" },
+        "lockStatusReason": { "type": "string" },
+        "wipeCommand": { "type": "string", "enum": ["none", "wipe"] },
+        "wipeStatus": { "type": "string", "enum": ["idle", "done", "failed"] },
+        "wipeRequestedAt": { "type": "string", "format": "date-time" },
+        "wipeStatusReason": { "type": "string" }
+      },
+      "required": [
+        "deviceId", "deviceName", "model", "manufacturer",
+        "batteryLevel", "isCharging", "online", "lastSeen",
+        "latitude", "longitude", "locationUpdatedAt",
+        "speedKmh", "bearing", "sharing", "consent",
+        "deviceAdminGranted", "alertConsent", "ringConsent",
+        "appVersion", "updatedAt",
+        "ringCommand", "ringStatus",
+        "alertCommand", "alertMessage", "alertStatus",
+        "lockCommand", "lockStatus",
+        "wipeCommand", "wipeStatus"
       ]
     }
   },
@@ -55,7 +120,11 @@
     },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserRecord" },
-      "description": "User document readable/writable by owner; verified admin mdemamuddinkhan6@gmail.com can read all users and update ringCommand."
+      "description": "Legacy user document readable/writable by owner; verified admin reads all and writes ring/alert/lock command fields only."
+    },
+    "/users/{uid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Multi-device records readable/writable by owner (incl. self-service ring/alert/lock/wipe); verified admin reads all and writes ring/alert/lock only (never wipe)."
     }
   }
 }

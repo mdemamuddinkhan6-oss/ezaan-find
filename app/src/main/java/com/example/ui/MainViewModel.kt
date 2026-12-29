@@ -4,13 +4,23 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ADMIN_EMAIL
+import com.example.data.AlertCommand
+import com.example.data.AlertStatus
+import com.example.data.DeviceRecord
 import com.example.data.EzaanRepository
+import com.example.data.LockCommand
+import com.example.data.LockStatus
 import com.example.data.RingCommand
+import com.example.data.RingStatus
 import com.example.data.UiState
 import com.example.data.UserRecord
+import com.example.data.WipeCommand
+import com.example.data.WipeStatus
 import com.example.data.unwrapFirestoreErrorOrRethrow
 import com.example.device.BatteryReading
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +35,7 @@ import kotlinx.coroutines.launch
 class MainViewModel(
     private val repository: EzaanRepository,
     val currentUserId: String,
+    val deviceId: String,
     private val currentUser: FirebaseUser?
 ) : ViewModel() {
 
@@ -36,7 +47,7 @@ class MainViewModel(
     private val _testRingActive = MutableStateFlow(false)
     val testRingActive: StateFlow<Boolean> = _testRingActive.asStateFlow()
 
-    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val toastEvents = _toastEvents.asSharedFlow()
 
     val myRecord: StateFlow<UiState<UserRecord?>> = repository.observeUser(currentUserId)
@@ -44,7 +55,16 @@ class MainViewModel(
         .catch { error ->
             val root = unwrapFirestoreErrorOrRethrow(error)
             Log.w(TAG, "Error observing user record", root)
-            emit(UiState.Error(root.message ?: "Failed to load profile"))
+            emit(UiState.Error(root.message ?: "प्रोफ़ाइल लोड नहीं हो सकी"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val myDevices: StateFlow<UiState<List<DeviceRecord>>> = repository.observeMyDevices(currentUserId)
+        .map<List<DeviceRecord>, UiState<List<DeviceRecord>>> { UiState.Success(it) }
+        .catch { error ->
+            val root = unwrapFirestoreErrorOrRethrow(error)
+            Log.w(TAG, "Error observing my devices", root)
+            emit(UiState.Error(root.message ?: "डिवाइस लिस्ट लोड नहीं हुई"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
@@ -54,52 +74,229 @@ class MainViewModel(
             .catch { error ->
                 val root = unwrapFirestoreErrorOrRethrow(error)
                 Log.w(TAG, "Error observing admin users", root)
-                emit(UiState.Error(root.message ?: "Verify email to read all users"))
+                emit(UiState.Error(root.message ?: "सभी यूज़र देखने के लिए ईमेल वेरीफ़ाई करें"))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
     } else {
         MutableStateFlow(UiState.Success(emptyList()))
     }
 
+    val adminDevicesByUser: StateFlow<Map<String, List<DeviceRecord>>> = if (isAdmin) {
+        repository.observeAllDevicesForAdmin()
+            .catch { error ->
+                unwrapFirestoreErrorOrRethrow(error)
+                emit(emptyMap())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+    } else {
+        MutableStateFlow(emptyMap())
+    }
+
     fun updateLocalBattery(reading: BatteryReading) {
         _localBattery.value = reading
     }
 
+    fun ensureDeviceRegistered(
+        battery: BatteryReading,
+        consent: Boolean,
+        sharing: Boolean,
+        deviceAdminGranted: Boolean,
+        alertConsent: Boolean,
+        ringConsent: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.ensureDeviceRegistered(
+                uid = currentUserId,
+                deviceId = deviceId,
+                battery = battery.percent,
+                charging = battery.charging,
+                consent = consent,
+                sharing = sharing,
+                deviceAdminGranted = deviceAdminGranted,
+                alertConsent = alertConsent,
+                ringConsent = ringConsent
+            )
+        }
+    }
+
+    fun syncSecuritySettings(
+        deviceAdminGranted: Boolean,
+        alertConsent: Boolean,
+        ringConsent: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.syncSecuritySettings(
+                deviceId = deviceId,
+                deviceAdminGranted = deviceAdminGranted,
+                alertConsent = alertConsent,
+                ringConsent = ringConsent
+            ).onFailure {
+                _toastEvents.tryEmit(it.localizedMessage ?: "सेटिंग सिंक नहीं हुई")
+            }
+        }
+    }
+
     fun setConsent(consent: Boolean, onUpdated: () -> Unit = {}) {
         viewModelScope.launch {
-            repository.updateConsent(consent)
+            repository.updateConsent(deviceId, consent)
                 .onSuccess {
-                    _toastEvents.tryEmit(
-                        if (consent) "Consent saved / अनुमति सेव हुई" else "Sharing off / शेयरिंग बंद"
-                    )
+                    _toastEvents.tryEmit(if (consent) "सहमति सेव हुई" else "शेयरिंग बंद")
                     onUpdated()
                 }
-                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Update failed") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "अपडेट फेल") }
         }
     }
 
     fun setSharing(sharing: Boolean, consent: Boolean) {
         viewModelScope.launch {
-            repository.updateSharingState(sharing = sharing, consent = consent)
+            repository.updateSharingState(deviceId, sharing = sharing, consent = consent)
                 .onSuccess {
                     _toastEvents.tryEmit(
-                        if (sharing && consent) "Live sharing ON / लाइव चालू" else "Sharing paused / शेयरिंग रुकी"
+                        if (sharing && consent) "लाइव लोकेशन चालू है" else "शेयरिंग रोक दी गई"
                     )
                 }
-                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Update failed") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "अपडेट फेल") }
         }
     }
 
-    fun sendAdminRingCommand(targetUid: String, command: RingCommand) {
+    // --- Self-service commands on OWN devices ---
+    fun sendOwnDeviceRing(targetDeviceId: String, ring: Boolean) {
         viewModelScope.launch {
-            repository.sendAdminRingCommand(targetUid, command)
-                .onSuccess {
-                    _toastEvents.tryEmit(
-                        if (command == RingCommand.RING) "Ring command sent / रिंग भेजी गई"
-                        else "Stop command sent / बंद आदेश भेजा"
-                    )
-                }
-                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Ring command failed") }
+            val updates = mapOf<String, Any>(
+                "ringCommand" to if (ring) RingCommand.RING.value else RingCommand.STOP.value,
+                "ringRequestedAt" to FieldValue.serverTimestamp(),
+                "ringStatusReason" to if (ring) "खुद से रिंग भेजी" else "बंद आदेश भेजा"
+            )
+            repository.sendOwnDeviceCommand(targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit(if (ring) "रिंग आदेश भेजा गया" else "रिंग बंद आदेश भेजा") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "आदेश फेल") }
+        }
+    }
+
+    fun sendOwnDeviceAlert(targetDeviceId: String, message: String) {
+        viewModelScope.launch {
+            val clean = message.trim().take(240).ifBlank { "ज़रूरी अलर्ट — कृपया फ़ोन देखें!" }
+            val updates = mapOf<String, Any>(
+                "alertCommand" to AlertCommand.ALERT.value,
+                "alertMessage" to clean,
+                "alertStatus" to AlertStatus.IDLE.value,
+                "alertRequestedAt" to FieldValue.serverTimestamp(),
+                "alertStatusReason" to "अलर्ट भेजा गया"
+            )
+            repository.sendOwnDeviceCommand(targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("अलर्ट संदेश भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "अलर्ट फेल") }
+        }
+    }
+
+    fun sendOwnDeviceLock(targetDeviceId: String) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "lockCommand" to LockCommand.LOCK.value,
+                "lockStatus" to LockStatus.IDLE.value,
+                "lockRequestedAt" to FieldValue.serverTimestamp(),
+                "lockStatusReason" to "लॉक आदेश भेजा गया"
+            )
+            repository.sendOwnDeviceCommand(targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("लॉक आदेश भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "लॉक फेल") }
+        }
+    }
+
+    fun sendOwnDeviceWipe(targetDeviceId: String) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "wipeCommand" to WipeCommand.WIPE.value,
+                "wipeStatus" to WipeStatus.IDLE.value,
+                "wipeRequestedAt" to FieldValue.serverTimestamp(),
+                "wipeStatusReason" to "यूज़र ने RESET कन्फर्म किया"
+            )
+            repository.sendOwnDeviceCommand(targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("रीसेट आदेश भेजा गया (इंटरनेट ज़रूरी है)") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "रीसेट आदेश फेल") }
+        }
+    }
+
+    // --- Admin commands (NEVER wipe!) ---
+    fun sendAdminRingUser(targetUid: String, command: RingCommand) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "ringCommand" to command.value,
+                "ringRequestedAt" to FieldValue.serverTimestamp(),
+                "ringStatusReason" to if (command == RingCommand.RING) "Admin ring bheji" else "Admin stop"
+            )
+            repository.sendAdminCommandToUser(targetUid, updates)
+                .onSuccess { _toastEvents.tryEmit("रिंग आदेश भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "आदेश फेल") }
+        }
+    }
+
+    fun sendAdminAlertUser(targetUid: String, message: String) {
+        viewModelScope.launch {
+            val clean = message.trim().take(240).ifBlank { "Admin Alert!" }
+            val updates = mapOf<String, Any>(
+                "alertCommand" to AlertCommand.ALERT.value,
+                "alertMessage" to clean,
+                "alertRequestedAt" to FieldValue.serverTimestamp(),
+                "alertStatusReason" to "Admin alert bheja"
+            )
+            repository.sendAdminCommandToUser(targetUid, updates)
+                .onSuccess { _toastEvents.tryEmit("अलर्ट भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "अलर्ट फेल") }
+        }
+    }
+
+    fun sendAdminLockUser(targetUid: String) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "lockCommand" to LockCommand.LOCK.value,
+                "lockRequestedAt" to FieldValue.serverTimestamp(),
+                "lockStatusReason" to "Admin lock bheja"
+            )
+            repository.sendAdminCommandToUser(targetUid, updates)
+                .onSuccess { _toastEvents.tryEmit("लॉक आदेश भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "लॉक फेल") }
+        }
+    }
+
+    fun sendAdminRingDevice(targetUid: String, targetDeviceId: String, command: RingCommand) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "ringCommand" to command.value,
+                "ringRequestedAt" to FieldValue.serverTimestamp(),
+                "ringStatusReason" to if (command == RingCommand.RING) "Admin ring bheji" else "Admin stop"
+            )
+            repository.sendAdminCommandToDevice(targetUid, targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("डिवाइस पर रिंग भेजी गई") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "आदेश फेल") }
+        }
+    }
+
+    fun sendAdminAlertDevice(targetUid: String, targetDeviceId: String, message: String) {
+        viewModelScope.launch {
+            val clean = message.trim().take(240).ifBlank { "Admin Alert!" }
+            val updates = mapOf<String, Any>(
+                "alertCommand" to AlertCommand.ALERT.value,
+                "alertMessage" to clean,
+                "alertRequestedAt" to FieldValue.serverTimestamp(),
+                "alertStatusReason" to "Admin alert bheja"
+            )
+            repository.sendAdminCommandToDevice(targetUid, targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("डिवाइस पर अलर्ट भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "अलर्ट फेल") }
+        }
+    }
+
+    fun sendAdminLockDevice(targetUid: String, targetDeviceId: String) {
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "lockCommand" to LockCommand.LOCK.value,
+                "lockRequestedAt" to FieldValue.serverTimestamp(),
+                "lockStatusReason" to "Admin lock bheja"
+            )
+            repository.sendAdminCommandToDevice(targetUid, targetDeviceId, updates)
+                .onSuccess { _toastEvents.tryEmit("डिवाइस लॉक आदेश भेजा गया") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "लॉक फेल") }
         }
     }
 
