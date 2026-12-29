@@ -53,9 +53,9 @@ service cloud.firestore {
 
     function isAdminCommandUpdate(changed) {
       return changed.hasOnly([
-        'ringCommand', 'ringRequestedAt', 'ringStatusReason',
+        'ringCommand', 'ringRequestedAt', 'ringStatusReason', 'sharing', 'online',
         'alertCommand', 'alertMessage', 'alertRequestedAt', 'alertStatusReason',
-        'lockCommand', 'lockRequestedAt', 'lockStatusReason',
+        'lockCommand', 'lockRequestedAt', 'lockStatusReason', 'blocked', 'blockedAt', 'blockedReason',
         'updatedAt', 'updatedAtMs'
       ]);
     }
@@ -102,8 +102,8 @@ service cloud.firestore {
         isValidCoords(data) &&
         isValidUserTelemetry(data) &&
         isValidUserPrivacy(data) &&
-        data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
-        data.ringCommand in ['none', 'ring', 'stop'] &&
+        (!('blocked' in data) || data.blocked is bool) && (!('blockedAt' in data) || data.blockedAt is int) && (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 200)) && data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
+        data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] && data.ringCommand in ['none', 'ring', 'stop'] &&
         data.updatedAt is timestamp && data.updatedAt <= request.time &&
         data.lastSeen is timestamp && data.lastSeen <= request.time;
     }
@@ -133,8 +133,8 @@ service cloud.firestore {
         data.alertConsent is bool &&
         data.ringConsent is bool &&
         data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
-        data.ringCommand in ['none', 'ring', 'stop'] &&
-        data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
+        data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] && data.ringCommand in ['none', 'ring', 'stop'] &&
+        (!('blocked' in data) || data.blocked is bool) && (!('blockedAt' in data) || data.blockedAt is int) && (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 200)) && data.ringStatus in ['ringing', 'stopped', 'done', 'failed'] &&
         data.alertCommand in ['none', 'alert', 'stop'] &&
         data.alertMessage is string && data.alertMessage.size() <= 240 &&
         data.alertStatus in ['idle', 'showing', 'done', 'failed'] &&
@@ -167,7 +167,7 @@ service cloud.firestore {
         incoming().email is string && incoming().email.size() >= 5 && incoming().email.size() <= 200;
 
       allow update: if false;
-      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+      allow delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
     }
 
     // --- Collection group read for verified admin ---
