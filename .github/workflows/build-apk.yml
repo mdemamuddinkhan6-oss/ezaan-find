@@ -73,11 +73,11 @@ jobs:
           path: EZAAN-Find.apk
           if-no-files-found: error
 
-      - name: Publish or update GitHub Release v1.2
+      - name: Publish or update GitHub Release v1.3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2
-          name: EZAAN Find v1.2
+          tag_name: v1.3
+          name: EZAAN Find v1.3
           files: EZAAN-Find.apk
           draft: false
           prerelease: false
