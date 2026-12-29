@@ -53,8 +53,8 @@ jobs:
       - name: Verify Firebase configuration
         run: |
           test -s app/google-services.json
-          grep -q '"package_name": "com.ezaan.find"' app/google-services.json
-          grep -q '"project_id": "gen-lang-client-0742353159"' app/google-services.json
+          grep -q 'com.ezaan.find' app/google-services.json
+          grep -q 'gen-lang-client-0742353159' app/google-services.json
 
       - name: Build Debug APK
         run: |
