@@ -118,7 +118,7 @@ data class UserRecord(
     val name: String = "",
     val userId: String = "",
     val mobile: String = "",
-    val email: String = "",
+    val email: String = "", val blocked: Boolean = false, val blockedAt: Long = 0L, val blockedReason: String = "",
     val lat: Double = 0.0,
     val lng: Double = 0.0,
     val latitude: Double = 0.0,
