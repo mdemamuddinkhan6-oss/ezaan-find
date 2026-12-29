@@ -607,9 +607,9 @@ fun AuthScreen(
                             color = colors.error
                         )
                     }
-                }
-                        },
-            confirmButton = {
+                
+                        } },
+            }, confirmButton = {
                 Button(
                     enabled = resetInput.isNotBlank() && !sending,
                     onClick = {
