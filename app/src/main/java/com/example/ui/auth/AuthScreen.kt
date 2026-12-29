@@ -588,8 +588,8 @@ fun AuthScreen(
                         text = "अपना ईमेल या यूज़र आईडी डालें। Pehli baar hai to pehle Google se login karo, password wahi banega. Firebase की तरफ़ से नया पासवर्ड बनाने का लिंक आपके ईमेल पर भेजा जाएगा।",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; dialogError = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; showForgotDialog = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; dialogError = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading, modifier = Modifier.fillMaxWidth().testTag("reset_google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") }; OutlinedTextField(
-                        ; OutlinedTextField(value = resetInput,
+                    OutlinedButton(onClick = { if (!isGoogleLoading) { isGoogleLoading = true; dialogError = null; onGoogleSignInClicked(context = context, credentialManager = credentialManager, scope = scope, onAuthSuccess = { isGoogleLoading = false; showForgotDialog = false; onAuthSuccess() }, onAuthError = { msg -> isGoogleLoading = false; dialogError = msg }, onAuthCancelled = { isGoogleLoading = false }) } }, enabled = !isGoogleLoading, modifier = Modifier.fillMaxWidth().testTag("reset_google_login_button")) { Text(if (isGoogleLoading) "Google login..." else "Google se login karo") } OutlinedTextField(
+                        OutlinedTextField(value = resetInput,
                         onValueChange = {
                             resetInput = it
                             dialogError = null
