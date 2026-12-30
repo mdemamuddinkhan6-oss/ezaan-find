@@ -61,7 +61,7 @@ cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
     .not_valid_before(datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc))
     .not_valid_after(datetime.datetime(2050, 1, 1, tzinfo=datetime.timezone.utc))
     .sign(key, hashes.SHA256()))
-data = pkcs12.serialize_key_and_certificate(b"androiddebugkey", key, cert, None, serialization.BestAvailableEncryption(b"android"))
+data = pkcs12.serialize_key_and_certificates(b"androiddebugkey", key, cert, None, serialization.BestAvailableEncryption(b"android"))
 with open("debug.keystore", "wb") as f:
     f.write(data)
 print("Stable signing key written. Cert SHA-256:", cert.fingerprint(hashes.SHA256()).hex())
