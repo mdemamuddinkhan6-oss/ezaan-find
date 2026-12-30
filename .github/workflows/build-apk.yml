@@ -1,10 +1,15 @@
 name: Build EZAAN Find APK
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version"
+        required: true
+        default: "1.4"
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -12,73 +17,75 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    env:
+      VERSION: ${{ inputs.version || '1.4' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Restore debug keystore for consistent signing
+      - name: Verify previous v1.3 APK signing (diagnosis)
         env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > debug.keystore
-            echo "Restored debug.keystore from GitHub secret."
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\n\r ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            echo "Restored debug.keystore from debug.keystore.base64."
-          else
-            echo "Generating fallback debug keystore..."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          test -s debug.keystore
-
-      - name: Verify Firebase configuration
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          mkdir -p /tmp/prev && cd /tmp/prev
+          gh release download v1.3 --repo ${{ github.repository }} --pattern "*.apk" || echo "previous APK not downloadable"
+          for f in *.apk; do [ -e "$f" ] || continue; echo "== $f"; $BT/apksigner verify --verbose --print-certs "$f" || true; $BT/aapt dump badging "$f" | head -2 || true; done
+      - name: Generate stable signing key from seed secret
+        env:
+          DEBUG_SIGNING_SEED: ${{ secrets.DEBUG_SIGNING_SEED }}
         run: |
-          test -s app/google-services.json
-          grep -q 'com.ezaan.find' app/google-services.json
-          grep -q 'gen-lang-client-0742353159' app/google-services.json
-
-      - name: Build Debug APK
+          if [ -z "$DEBUG_SIGNING_SEED" ]; then echo "::error::DEBUG_SIGNING_SEED secret is missing. Refusing to build with a random key."; exit 1; fi
+          python3 -m pip install --quiet cryptography
+          python3 tools/make_signing_key.py
+          ls -l debug.keystore
+      - name: Check Firebase config for new package
         run: |
-          true
-          gradle assembleDebug
-
-      - name: Rename APK to EZAAN-Find.apk
+          test -f app/google-services.json
+          grep -q '"package_name": "com.ezaan.findapp"' app/google-services.json
+          grep -q '"package_name": "com.ezaan.findadminapp"' app/google-services.json
+          echo "google-services.json contains both new packages"
+      - name: Build release APK
         run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk EZAAN-Find.apk
-
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace
+      - name: Verify APK signature and alignment
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          APK=$(find app/build/outputs/apk -name "*.apk" | head -1)
+          echo "APK: $APK"
+          $BT/zipalign -c -v 4 "$APK"
+          $BT/apksigner verify --verbose --print-certs "$APK" | tee signing-info.txt
+          grep -E "Verified using v2 scheme.*: true" signing-info.txt
+          grep -E "Verified using v3 scheme.*: true" signing-info.txt
+          $BT/aapt dump badging "$APK" | head -3 | tee -a signing-info.txt
+          cp "$APK" "EZAAN-Find-v${VERSION}.apk"
+          sha256sum "EZAAN-Find-v${VERSION}.apk" | tee -a signing-info.txt
+          ls -lh "EZAAN-Find-v${VERSION}.apk"
+          cat signing-info.txt >> $GITHUB_STEP_SUMMARY
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EZAAN-Find
-          path: EZAAN-Find.apk
-          if-no-files-found: error
-
-      - name: Publish or update GitHub Release v1.3
+          name: EZAAN-Find-v${{ env.VERSION }}
+          path: |
+            EZAAN-Find-v${{ env.VERSION }}.apk
+            signing-info.txt
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3
-          name: EZAAN Find v1.3
-          files: EZAAN-Find.apk
-          draft: false
-          prerelease: false
-          make_latest: "true"
+          tag_name: v${{ env.VERSION }}
+          name: EZAAN Find v${{ env.VERSION }}
+          body: |
+            EZAAN Find v${{ env.VERSION }} (package com.ezaan.findapp)
+            Installs beside the old com.ezaan.find app. Stable signing from DEBUG_SIGNING_SEED secret - do not delete or change that secret.
+            See signing-info.txt for apksigner verification and certificate SHA-256 fingerprint.
+          files: |
+            EZAAN-Find-v${{ env.VERSION }}.apk
+            signing-info.txt
