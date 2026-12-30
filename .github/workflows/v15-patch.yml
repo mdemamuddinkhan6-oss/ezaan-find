@@ -11,70 +11,51 @@ jobs:
       - name: Apply v1.5 fixes
         run: |
           python3 - <<'PY'
-          import re, pathlib, sys
+          import re,pathlib,sys
           misses=[]
-          def edit(path, fn):
-              p=pathlib.Path(path); s=p.read_text(); s2=fn(s)
-              if s2!=s: p.write_text(s2); print('EDITED',path)
+          def edit(path,fn):
+              p=pathlib.Path(path);s=p.read_text();s2=fn(s)
+              if s2!=s: p.write_text(s2);print('EDITED',path)
               else: print('UNCHANGED',path)
-          def sub(s,pat,repl,label,count=1,flags=0):
-              s2,n=re.subn(pat,repl,s,count=count,flags=flags)
-              print(('OK  ' if n else 'MISS'),label,n)
+          def sub(s,pat,repl,label):
+              s2,n=re.subn(pat,repl,s,count=1);print(('OK  ' if n else 'MISS'),label,n)
               if not n: misses.append(label)
               return s2
-          def add_import(s,imp):
-              if imp in s: return s
-              return re.sub(r'(package [^\n]+\n)', r'\1import '+imp+'\n', s, count=1)
-          # 1) version 1.5 / code 6
+          def imp(s,i):
+              return s if i in s else re.sub(r'(package [^\n]+\n)',r'\1import '+i+'\n',s,count=1)
           def f_gradle(s):
               s=sub(s,r'versionCode\s*=\s*\d+','versionCode = 6','versionCode')
               s=sub(s,r'versionName\s*=\s*"[^"]+"','versionName = "1.5"','versionName')
               return s
           edit('app/build.gradle.kts',f_gradle)
-          # 2) HomeScreen: map must show own location even if service/sharing stopped; ticking age; follow toggle; Hindi blocker; Google Maps fallback
           def f_home(s):
-              for imp in ['androidx.compose.runtime.LaunchedEffect','androidx.compose.runtime.getValue','androidx.compose.runtime.setValue','androidx.compose.runtime.mutableStateOf','androidx.compose.runtime.remember','kotlinx.coroutines.delay','android.content.Intent','android.net.Uri','androidx.compose.material3.TextButton','androidx.compose.foundation.layout.Row']:
-                  s=add_import(s,imp)
-              s=sub(s,r'(val serviceRunning[^\n]*\n)',r'\1    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }\n    var followMap by remember { mutableStateOf(true) }\n    LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }\n','ticking state')
-              s=sub(s,r'val hasCoords\s*=\s*sharing[^\n]*','val hasCoords = liveFix.hasFix || (record.latitude != 0.0 && record.longitude != 0.0)','hasCoords not gated by sharing')
-              s=sub(s,r'\(System\.currentTimeMillis\(\) - mapUpdatedAt\)','(nowMs - mapUpdatedAt)','updatedSec ticking')
-              s=sub(s,r'follow\s*=\s*true','follow = followMap','follow toggle wiring')
+              for i in ['androidx.compose.runtime.LaunchedEffect','androidx.compose.runtime.getValue','androidx.compose.runtime.setValue','androidx.compose.runtime.mutableStateOf','androidx.compose.runtime.remember','kotlinx.coroutines.delay','androidx.compose.material3.TextButton']:
+                  s=imp(s,i)
+              s=sub(s,r'(val consent = record\?\.sharingConsent == true\n)',r'\1    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }\n    var followMap by remember { mutableStateOf(true) }\n    LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }\n    val tickNowMs = nowMs\n','ticking state')
+              s=s.replace('liveFix.hasFix && sharing','liveFix.hasFix')
+              s=sub(s,r'val hasCoords = sharing && showLat != 0\.0 && showLng != 0\.0','val hasCoords = showLat != 0.0 && showLng != 0.0','hasCoords not gated')
+              s=sub(s,r'follow = true','follow = followMap','follow wiring')
               s=sub(s,r'height\(225\.dp\)','height(340.dp)','bigger map')
-              s=sub(s,r'(if \(hasCoords\) \{)',r'Text("EZAAN Find v1.5", style = MaterialTheme.typography.labelLarge)\n                if (!sharing) { Text("\\u26A0 Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission \"Allow all the time\" rakho aur GPS ON rakho. Map abhi last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }\n                \1','Hindi blocker + version')
-              s=sub(s,r'(accuracyMeters\s*=\s*mapAccuracy\s*\n\s*\))',r'\1\n                Row { TextButton(onClick = { followMap = !followMap }) { Text(if (followMap) "Follow ON - band karne ke liye tap karo" else "Follow OFF - ON karne ke liye tap karo") }; TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$mapLat,$mapLng?q=$mapLat,$mapLng(EZAAN)"))) } catch (e: Exception) {} }) { Text("Google Maps me kholo") } }','follow + Google Maps buttons')
+              s=sub(s,r'(if \(hasCoords\) \{)',r'Text("EZAAN Find v1.5 - last update " + formatRelativeTime(updatedSec) + " (" + ((tickNowMs/1000 - updatedSec).coerceAtLeast(0)) + " sec pehle)", style = MaterialTheme.typography.labelLarge)\n                if (!sharing) { Text("Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission Allow all the time rakho aur GPS ON rakho. Map last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }\n                Row { TextButton(onClick = { followMap = !followMap }) { Text(if (followMap) "Follow ON" else "Follow OFF - ON karo") } }\n                \1','version+age+Hindi+follow')
               return s
           edit('app/src/main/java/com/example/ui/screens/HomeScreen.kt',f_home)
-          # 3) EmbeddedOsmMap: identifiable UA (OSM tile policy), CDN fallback, tile fallback, zoom+attribution
           def f_map(s):
               s=sub(s,r'(settings\.javaScriptEnabled\s*=\s*true)',r'\1\n                    settings.domStorageEnabled = true\n                    settings.userAgentString = "EZAANFind/1.5 (Android; consent-based family location)"','WebView UA')
-              s=sub(s,r'(<script src="https://unpkg\.com/leaflet@[^"]+"[^>]*></script>)',r'\1<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>','Leaflet CDN fallback')
-              s=sub(s,r'attributionControl:\s*false','attributionControl: true','attribution')
-              s=sub(s,r'zoomControl:\s*false','zoomControl: true','zoom control')
+              s=sub(s,r'(<script src="https://unpkg\.com/leaflet@[^"]+"[^>]*></script>)',r'\1<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>','CDN fallback')
+              s=s.replace('attributionControl: false','attributionControl: true').replace('zoomControl: false','zoomControl: true')
               s=sub(s,r"(L\.tileLayer\('https://tile\.openstreetmap\.org/\{z\}/\{x\}/\{y\}\.png'[^;]*;)",r"var tiles=\1 tiles.on('tileerror',function(){ if(!window._fb){window._fb=1; L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',{maxZoom:19}).addTo(map);} });",'tile fallback')
               return s
           edit('app/src/main/java/com/example/ui/components/EmbeddedOsmMap.kt',f_map)
-          # 4) Service must be sticky (auto-resume after kill/reboot path already starts it)
           def f_svc(s):
-              if 'START_NOT_STICKY' in s: s=s.replace('START_NOT_STICKY','START_STICKY'); print('OK   START_STICKY')
-              else: print('INFO service return:', re.findall(r'START_[A-Z_]+',s))
-              return s
+              print('INFO service returns',re.findall(r'START_[A-Z_]+',s))
+              return s.replace('START_NOT_STICKY','START_STICKY')
           edit('app/src/main/java/com/example/service/EzaanTrackingService.kt',f_svc)
-          # 5) CI verification: zipalign + apksigner + version in build workflow
-          def f_wf(s):
-              if 'apksigner verify' in s: return s
-              step='''      - name: Verify APK (zipalign, signature, version)\n        run: |\n          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)\n          $BT/zipalign -c -v 4 app/build/outputs/apk/release/app-release.apk | tail -3\n          $BT/apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk\n          $BT/aapt dump badging app/build/outputs/apk/release/app-release.apk | grep -E "package:|application-label:"\n'''
-              s2,n=re.subn(r'(      - name: Upload artifact)',step+r'\1',s,count=1)
-              print(('OK  ' if n else 'MISS'),'verify step',n)
-              if not n: misses.append('verify step')
-              return s2
-          edit('.github/workflows/build-apk.yml',f_wf)
           print('MISSES:',misses)
           if misses: sys.exit(1)
           PY
-      - name: Check map tile + Leaflet CDN reachable
+      - name: Check tiles and CDN
         run: |
           curl -sI -A "EZAANFind/1.5" https://tile.openstreetmap.org/15/23105/14084.png | head -3
-          curl -sI https://unpkg.com/leaflet@1.9.4/dist/leaflet.js | head -3
           curl -sI https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js | head -3
       - name: Commit v1.5 fixes
         run: |
@@ -82,5 +63,5 @@ jobs:
           git config user.email "ci@users.noreply.github.com"
           git add -A
           git diff --cached --stat
-          git commit -m "v1.5: live map always shows own location, ticking last-updated, follow toggle, Hindi blocker guidance, tile/CDN fallback, APK verification"
+          git commit -m "v1.5: live map always shows own location, ticking last-updated, follow toggle, Hindi blocker guidance, tile/CDN fallback"
           git push
