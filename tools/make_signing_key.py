@@ -54,7 +54,7 @@ e = 65537
 n = p * q
 phi = (p - 1) * (q - 1)
 d = pow(e, -1, phi)
-key = rsa.RSAPrivateNumbers(p % (q - 1) if False else d % (p - 1), d % (q - 1), pow(q, -1, p), p, q, d, rsa.RSAPublicNumbers(e, n)).private_key()
+key = rsa.RSAPrivateNumbers(p, q, d, d % (p - 1), d % (q - 1), pow(q, -1, p), rsa.RSAPublicNumbers(e, n)).private_key()
 name = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "US"), x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Android"), x509.NameAttribute(NameOID.COMMON_NAME, "Android Debug")])
 cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
     .public_key(key.public_key()).serial_number(1)
