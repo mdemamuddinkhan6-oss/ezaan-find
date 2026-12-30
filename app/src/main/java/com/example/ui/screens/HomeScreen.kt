@@ -237,7 +237,7 @@ fun HomeScreen(
                     ) {
                         SharingStatusPill(consent = consent, sharing = sharing)
                         Text(
-                            text = "अपडेट: ${DistanceFormatter.DistanceFormatter.formatRelativeTime(updatedSec)}",
+                            text = "अपडेट: ${DistanceFormatter.formatRelativeTime(updatedSec)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant
                         )
@@ -323,7 +323,7 @@ fun HomeScreen(
                     }
 
                     Text("EZAAN Find v1.5 - last update " + DistanceFormatter.formatRelativeTime(updatedSec) + " (" + ((tickNowMs / 1000 - (updatedSec ?: 0L)).coerceAtLeast(0)) + " sec pehle)", style = MaterialTheme.typography.labelLarge); if (!sharing) { Text("Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission Allow all the time rakho aur GPS ON rakho. Map last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }; Row { OutlinedButton(onClick = { followState.value = !followState.value }) { Text(if (followState.value) "Follow ON" else "Follow OFF - ON karo") } }; EmbeddedOsmMap(
-                        EmbeddedOsmMap(latitude = showLat,
+                        latitude = showLat,
                         longitude = showLng,
                         accuracy = showAcc,
                         hasCoords = hasCoords,
