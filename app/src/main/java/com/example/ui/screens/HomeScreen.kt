@@ -87,14 +87,14 @@ fun HomeScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val consent = record?.consent == true
+    val consent = record?.consent == true; val nowState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(System.currentTimeMillis()) }; val followState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }; androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); nowState.value = System.currentTimeMillis() } }; val tickNowMs = nowState.value
     val sharing = record?.sharing == true && serviceRunning
 
     val showLat = if (liveFix.hasFix) liveFix.latitude else record?.resolvedLat ?: 0.0
     val showLng = if (liveFix.hasFix) liveFix.longitude else record?.resolvedLng ?: 0.0
     val showAcc = if (liveFix.hasFix) liveFix.accuracy else record?.accuracy ?: 0.0
     val showSpeed = if (liveFix.hasFix) liveFix.speedKmh else record?.speedKmh ?: 0.0
-    val hasCoords = sharing && (showLat != 0.0 || showLng != 0.0)
+    val hasCoords = (showLat != 0.0 || showLng != 0.0)
     val updatedSec = if (liveFix.updatedAtMs > 0L && sharing) {
         liveFix.updatedAtMs / 1000L
     } else {
@@ -237,7 +237,7 @@ fun HomeScreen(
                     ) {
                         SharingStatusPill(consent = consent, sharing = sharing)
                         Text(
-                            text = "अपडेट: ${DistanceFormatter.formatRelativeTime(updatedSec)}",
+                            text = "अपडेट: ${DistanceFormatter.DistanceFormatter.formatRelativeTime(updatedSec)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant
                         )
@@ -322,8 +322,8 @@ fun HomeScreen(
                         }
                     }
 
-                    Text("EZAAN Find v1.5 - last update " + formatRelativeTime(updatedSec) + " (" + ((tickNowMs / 1000 - updatedSec).coerceAtLeast(0)) + " sec pehle)", style = MaterialTheme.typography.labelLarge); if (!sharing) { Text("Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission Allow all the time rakho aur GPS ON rakho. Map last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }; Row { OutlinedButton(onClick = { followState.value = !followState.value }) { Text(if (followState.value) "Follow ON" else "Follow OFF - ON karo") } }; EmbeddedOsmMap(
-                        latitude = showLat,
+                    Text("EZAAN Find v1.5 - last update " + DistanceFormatter.formatRelativeTime(updatedSec) + " (" + ((tickNowMs / 1000 - (updatedSec ?: 0L)).coerceAtLeast(0)) + " sec pehle)", style = MaterialTheme.typography.labelLarge); if (!sharing) { Text("Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission Allow all the time rakho aur GPS ON rakho. Map last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }; Row { OutlinedButton(onClick = { followState.value = !followState.value }) { Text(if (followState.value) "Follow ON" else "Follow OFF - ON karo") } }; EmbeddedOsmMap(
+                        EmbeddedOsmMap(latitude = showLat,
                         longitude = showLng,
                         accuracy = showAcc,
                         hasCoords = hasCoords,
