@@ -114,8 +114,8 @@ fun EmbeddedOsmMap(
                 return;
               }
               if (!map) {
-                map = L.map('map', { zoomControl: false, attributionControl: false }).setView([lat, lng], 16);
-                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+                map = L.map('map', { zoomControl: true, attributionControl: true }).setView([lat, lng], 16);
+                var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: 'OpenStreetMap' }).addTo(map); tiles.on('tileerror', function() { if (!window._fb) { window._fb = 1; L.tileLayer('https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map); } });
                 marker = L.circleMarker([lat, lng], { radius: 9, color: '#ffffff', weight: 3, fillColor: '#105654', fillOpacity: 1 }).addTo(map);
                 circle = L.circle([lat, lng], { radius: acc, color: '#105654', weight: 1, fillColor: '#105654', fillOpacity: 0.14 }).addTo(map);
                 setTimeout(function() { if (map) map.invalidateSize(); }, 250);
@@ -136,7 +136,7 @@ fun EmbeddedOsmMap(
               if (pending) applyPos(pending[0], pending[1], pending[2], pending[3], pending[4]);
             }
           </script>
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onload="onLeafletReady()"></script>
+          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onload="onLeafletReady()" onerror="var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';s.onload=onLeafletReady;document.body.appendChild(s);"></script>
         </body>
         </html>
         """.trimIndent()
@@ -153,12 +153,12 @@ fun EmbeddedOsmMap(
     AndroidView(
         modifier = modifier
             .fillMaxWidth()
-            .height(225.dp)
+            .height(340.dp)
             .clip(RoundedCornerShape(18.dp)),
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.apply {
-                    javaScriptEnabled = true
+                    javaScriptEnabled = true; userAgentString = "EZAANFind/1.5 (Android; consent-based family location)"
                     domStorageEnabled = true
                     allowFileAccess = false
                     allowContentAccess = false
