@@ -90,10 +90,10 @@ fun HomeScreen(
     val consent = record?.consent == true
     val sharing = record?.sharing == true && serviceRunning
 
-    val showLat = if (liveFix.hasFix && sharing) liveFix.latitude else record?.resolvedLat ?: 0.0
-    val showLng = if (liveFix.hasFix && sharing) liveFix.longitude else record?.resolvedLng ?: 0.0
-    val showAcc = if (liveFix.hasFix && sharing) liveFix.accuracy else record?.accuracy ?: 0.0
-    val showSpeed = if (liveFix.hasFix && sharing) liveFix.speedKmh else record?.speedKmh ?: 0.0
+    val showLat = if (liveFix.hasFix) liveFix.latitude else record?.resolvedLat ?: 0.0
+    val showLng = if (liveFix.hasFix) liveFix.longitude else record?.resolvedLng ?: 0.0
+    val showAcc = if (liveFix.hasFix) liveFix.accuracy else record?.accuracy ?: 0.0
+    val showSpeed = if (liveFix.hasFix) liveFix.speedKmh else record?.speedKmh ?: 0.0
     val hasCoords = sharing && (showLat != 0.0 || showLng != 0.0)
     val updatedSec = if (liveFix.updatedAtMs > 0L && sharing) {
         liveFix.updatedAtMs / 1000L
@@ -322,12 +322,12 @@ fun HomeScreen(
                         }
                     }
 
-                    EmbeddedOsmMap(
+                    Text("EZAAN Find v1.5 - last update " + formatRelativeTime(updatedSec) + " (" + ((tickNowMs / 1000 - updatedSec).coerceAtLeast(0)) + " sec pehle)", style = MaterialTheme.typography.labelLarge); if (!sharing) { Text("Live sharing band hai ya service ruk gayi hai. Neeche Sharing ON karo, Location permission Allow all the time rakho aur GPS ON rakho. Map last mili location dikha raha hai.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }; Row { OutlinedButton(onClick = { followState.value = !followState.value }) { Text(if (followState.value) "Follow ON" else "Follow OFF - ON karo") } }; EmbeddedOsmMap(
                         latitude = showLat,
                         longitude = showLng,
                         accuracy = showAcc,
                         hasCoords = hasCoords,
-                        follow = true,
+                        follow = followState.value,
                         markerLabel = "आप"
                     )
                 }
